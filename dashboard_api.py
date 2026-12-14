@@ -38,7 +38,7 @@ from .configuration_layout import flatten_grouped_config, flatten_schema
 
 
 PLUGIN_NAME = "astrbot_plugin_linghui_studio"
-PLUGIN_VERSION = "3.19.8"
+PLUGIN_VERSION = "3.19.9"
 DRAWING_CHANNEL_TEMPLATE_KEY = "drawing_channel"
 _CHANNEL_ID = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -49,6 +49,7 @@ _DASHBOARD_DENSITIES = {"comfortable", "compact"}
 _PRESET_IMAGE_DEFAULTS = {
     "image_output_format": "auto", "image_frame_count": 9,
     "image_frame_duration_ms": 200, "image_complexity": "auto",
+    "image_aspect_ratio": "",
 }
 
 

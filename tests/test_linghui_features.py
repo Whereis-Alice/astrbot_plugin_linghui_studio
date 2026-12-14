@@ -474,7 +474,8 @@ class DashboardRegistrationTest(unittest.TestCase):
         )
         rows = self.DashboardApi(plugin)._preset_rows()
         defaults = {"channel_id": "", "channel_ids": [], "image_output_format": "auto",
-                    "image_frame_count": 9, "image_frame_duration_ms": 200, "image_complexity": "auto"}
+                    "image_frame_count": 9, "image_frame_duration_ms": 200, "image_complexity": "auto",
+                    "image_aspect_ratio": ""}
         self.assertEqual(rows, [
             {"name": "chat", "original_name": "chat", "prompt": "from chat", "source": "custom", **defaults},
             {"name": "config", "original_name": "config", "prompt": "chat override", "source": "custom", **defaults},

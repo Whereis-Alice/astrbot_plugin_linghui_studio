@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>灵绘工坊</title>
     <link rel="icon" type="image/svg+xml" href="./assets/linghui-logo.svg" />
-    <link rel="stylesheet" href="./style.css?v=3.19.8" />
+    <link rel="stylesheet" href="./style.css?v=3.19.9" />
   </head>
   <body>
     <main class="shell">
@@ -247,10 +247,11 @@
         </section>
 
         <section id="tab-prompts" class="tab-pane">
-          <div class="two-columns wide-first">
-            <section class="section-block">
-              <div class="section-heading"><div><h2>提示词预设</h2><p>默认使用 #&lt;预设名&gt; [追加要求] 调用；命名空间模式请在前面加上配置的命名空间。预设名不能包含冒号。聊天里发 <code>#预设列表</code> 可看图鉴，<code>#预设查看 名称</code> 看完整提示词。</p><p class="field-hint">制作动图：选一个已支持 GIF 的渠道，再将预设输出设为“GIF 动图”。只影响该预设，无需新增渠道。</p></div><button id="add-preset" class="quiet-action">添加预设</button></div>
-              <label class="toggle-field preset-reference-setting"><input id="enable-preset-refs" type="checkbox" /><span class="toggle-copy"><span>启用预设参考图</span><small class="field-hint">开启后，预设会自动附带所绑定的图片；预设图排在本次附图前。每个预设右侧的“参考图”按钮用于上传、查看和删除。</small></span></label>
+          <section class="section-block prompt-presets-section">
+              <div class="section-heading"><div><h2>提示词预设</h2><p>使用 <code>#&lt;预设名&gt; [追加要求]</code> 调用；命名空间模式请在前面加上配置的命名空间。预设名不能包含冒号。发送 <code>#预设列表</code> 可看图鉴，<code>#预设查看 名称</code> 可查看完整提示词。</p><p class="field-hint">每个预设可设置输出格式、画面比例和渠道顺序。比例留空时沿用提示词与绘图渠道的默认解析。</p></div><button id="add-preset" class="quiet-action">添加预设</button></div>
+              <details id="preset-collection" class="preset-collection" open>
+                <summary class="preset-collection-summary"><span class="preset-collection-label"><strong>预设编辑区</strong><small>展开单个预设来编辑提示词和生成参数；可搜索、筛选与排序。</small></span><span id="preset-collection-count" class="preset-collection-count">配置加载后显示预设数量</span><span class="preset-collection-toggle">收起 / 展开</span></summary>
+              <label class="toggle-field preset-reference-setting"><input id="enable-preset-refs" type="checkbox" /><span class="toggle-copy"><span>启用预设参考图</span><small class="field-hint">开启后，预设会自动附带所绑定的图片；预设图排在本次附图前。每个预设编辑项内的“参考图”用于上传、查看和删除。</small></span></label>
               <div class="preset-toolbar">
                 <input id="preset-filter" type="search" placeholder="搜索预设名或提示词" autocomplete="off" aria-label="搜索预设" />
                 <div class="preset-source-filter" role="group" aria-label="按来源筛选预设">
@@ -263,8 +264,9 @@
                 <span id="preset-count" class="preset-count"></span>
               </div>
               <div id="preset-list" class="preset-list"></div>
-            </section>
-            <section class="section-block">
+              </details>
+          </section>
+          <section class="section-block prompt-processor-section">
               <div class="section-heading"><div><h2>提示词处理模型</h2><p>可为翻译和优化分别选择模型。处理失败、超时或未配置时会直接使用原提示词。</p></div></div>
               <div class="form-grid">
                 <label class="toggle-field"><input id="enable-translation" type="checkbox" /><span class="toggle-copy"><span>生成前翻译为英文</span><small class="field-hint">先将提示词翻译为英文；与优化同时开启时，翻译会先执行。</small></span></label>
@@ -279,12 +281,10 @@
                 <label class="field full"><span>优化系统提示词</span><textarea id="optimization-system" rows="4"></textarea><small class="field-hint">发送给优化模型的系统说明。建议保留用户意图和安全限制，并只输出优化后的提示词。</small></label>
                 <label class="field full"><span>自定义绘图反向提示词</span><textarea id="custom-negative-prompt" rows="4" placeholder="例如：lowres, blurry, watermark, text, malformed hands"></textarea><small class="field-hint">仅用于 #bnn 和自定义绘图指令（默认 #画）的文生图、图生图。会在翻译/优化完成后以 <code>Negative prompt:</code> 形式追加；留空即关闭，不影响预设和其他入口。</small></label>
               </div>
-            </section>
-          </div>
+          </section>
         </section>
 
         <section id="tab-persona" class="tab-pane">
-          <div class="two-columns">
             <section class="section-block">
               <div class="section-heading"><div><h2>人设</h2><p>人设拍照使用独立的人设参考图。默认聊天指令为 #人设拍照。</p></div></div>
               <div class="form-grid">
@@ -315,7 +315,6 @@
               <p class="field-hint">点击参考图或“查看”可放大、缩放；“下载”保留上传的原始文件。</p>
               <div id="persona-images" class="image-grid"></div>
             </section>
-          </div>
           <section class="section-block persona-state-panel">
             <div class="section-heading"><div><h2>今日人设状态</h2><p>这里展示今天实际生效的穿搭、心情和时间段状态，可临时修改或重新抽取。</p></div><div class="persona-state-actions"><button id="persona-state-refresh" class="quiet-action" type="button">重新抽取</button><button id="persona-state-save" class="primary-action" type="button">保存今日状态</button></div></div>
             <div class="persona-state-grid"><label class="field"><span>今日穿搭</span><input id="persona-state-outfit" /></label><label class="field"><span>今日心情</span><input id="persona-state-mood" /></label><div class="persona-state-readout"><small>日期 / 时段</small><strong id="persona-state-period">尚未读取</strong><span id="persona-state-period-prompt"></span></div></div>
@@ -392,6 +391,7 @@
         <div class="preset-create-route">
           <div class="field"><span>渠道（可多选）</span><div id="preset-create-channel"></div><small class="field-hint">勾选后可调整主用、备用顺序，只在所选渠道间回退。</small></div>
           <label class="field"><span>输出格式</span><select id="preset-create-output-format"><option value="auto">跟随渠道</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="gif">GIF 动图</option></select><small class="field-hint">GIF 可直接使用已有的兼容渠道，只影响这个预设。</small></label>
+          <label class="field"><span>画面比例</span><select id="preset-create-aspect-ratio"><option value="">跟随默认</option><option value="1:1">1:1</option><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="5:4">5:4</option><option value="4:5">4:5</option><option value="4:3">4:3</option><option value="3:4">3:4</option><option value="3:2">3:2</option><option value="2:3">2:3</option><option value="21:9">21:9</option></select><small class="field-hint">留空时跟随提示词或绘图渠道设置。</small></label>
         </div>
         <div id="preset-create-animation" class="preset-create-animation" hidden>
           <label class="field"><span>帧数</span><input id="preset-create-frame-count" type="number" min="2" max="16" step="1" value="9" /></label>
@@ -444,6 +444,6 @@
       </footer>
     </dialog>
     <div id="toast" class="toast" role="status"></div>
-    <script type="module" src="./app.js?v=3.19.8"></script>
+    <script type="module" src="./app.js?v=3.19.9"></script>
   </body>
 </html>

@@ -84,7 +84,7 @@ export function capturePresetDrafts(presets, container) {
       preset.channel_ids = selectedPresetChannels(picker);
       preset.channel_id = preset.channel_ids[0] || "";
     }
-    for (const key of ["image_output_format", "image_frame_count", "image_frame_duration_ms", "image_complexity"]) {
+    for (const key of ["image_output_format", "image_frame_count", "image_frame_duration_ms", "image_complexity", "image_aspect_ratio"]) {
       const field = row.querySelector(`[data-preset="${key}"]`);
       if (field) preset[key] = field.value;
     }
@@ -128,7 +128,9 @@ export function normalizePresetGenerationOptions(preset = {}) {
   if (!Number.isInteger(duration) || duration < 20 || duration > 2000 || duration % 10) reject("GIF 每帧时长必须为 20 到 2000 的 10 的倍数。", "image_frame_duration_ms");
   const complexity = String(preset.image_complexity || "auto").trim().toLowerCase();
   if (!["auto", "low", "medium", "high"].includes(complexity)) reject("预设复杂度无效。", "image_complexity");
-  return { image_output_format: format, image_frame_count: count, image_frame_duration_ms: duration, image_complexity: complexity };
+  const aspectRatio = String(preset.image_aspect_ratio || "").trim();
+  if (!["", "1:1", "16:9", "9:16", "5:4", "4:5", "4:3", "3:4", "3:2", "2:3", "21:9"].includes(aspectRatio)) reject("预设画面比例无效。", "image_aspect_ratio");
+  return { image_output_format: format, image_frame_count: count, image_frame_duration_ms: duration, image_complexity: complexity, image_aspect_ratio: aspectRatio };
 }
 
 function presetGenerationFields(preset = {}) {
@@ -139,6 +141,7 @@ function presetGenerationFields(preset = {}) {
     image_frame_count: preset.image_frame_count ?? 9,
     image_frame_duration_ms: preset.image_frame_duration_ms ?? 200,
     image_complexity: preset.image_complexity || "auto",
+    image_aspect_ratio: preset.image_aspect_ratio || "",
   };
   const gif = options.image_output_format === "gif";
   return `
@@ -148,6 +151,9 @@ function presetGenerationFields(preset = {}) {
       <option value="jpeg" ${options.image_output_format === "jpeg" ? "selected" : ""}>JPEG</option>
       <option value="webp" ${options.image_output_format === "webp" ? "selected" : ""}>WebP</option>
       <option value="gif" ${gif ? "selected" : ""}>GIF 动图</option>
+    </select></label>
+    <label class="preset-inline-field"><span>比例</span><select data-preset="image_aspect_ratio" aria-label="预设画面比例">
+      ${[["", "跟随默认"], ["1:1", "1:1"], ["16:9", "16:9"], ["9:16", "9:16"], ["5:4", "5:4"], ["4:5", "4:5"], ["4:3", "4:3"], ["3:4", "3:4"], ["3:2", "3:2"], ["2:3", "2:3"], ["21:9", "21:9"]].map(([value, label]) => `<option value="${value}" ${options.image_aspect_ratio === value ? "selected" : ""}>${label}</option>`).join("")}
     </select></label>
     <label class="preset-inline-field preset-gif-option" data-preset-gif-option ${gif ? "" : "hidden"}><span>帧数</span><input data-preset="image_frame_count" type="number" min="2" max="16" step="1" value="${escape(options.image_frame_count)}" /></label>
     <label class="preset-inline-field preset-gif-option" data-preset-gif-option ${gif ? "" : "hidden"}><span>每帧 ms</span><input data-preset="image_frame_duration_ms" type="number" min="20" max="2000" step="10" value="${escape(options.image_frame_duration_ms)}" /></label>
@@ -163,6 +169,7 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
   const prompt = document.getElementById("preset-create-prompt");
   const channel = document.getElementById("preset-create-channel");
   const format = document.getElementById("preset-create-output-format");
+  const aspectRatio = document.getElementById("preset-create-aspect-ratio");
   const animation = document.getElementById("preset-create-animation");
   const frameCount = document.getElementById("preset-create-frame-count");
   const frameDuration = document.getElementById("preset-create-frame-duration-ms");
@@ -177,7 +184,7 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
 
   function setSaving(value) {
     saving = value;
-    [name, prompt, channel, format, frameCount, frameDuration, complexity, referenceImages, cancel, submit].filter(Boolean).forEach((control) => { control.disabled = value; });
+    [name, prompt, channel, format, aspectRatio, frameCount, frameDuration, complexity, referenceImages, cancel, submit].filter(Boolean).forEach((control) => { control.disabled = value; });
     if (channel) channel.inert = value;
     submit.textContent = value ? "正在保存…" : "确认添加";
     form.setAttribute("aria-busy", String(value));
@@ -191,6 +198,7 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
     if (referenceImageNames) referenceImageNames.textContent = "未选择图片";
     if (channel) channel.innerHTML = presetChannelPicker(getChannels());
     if (format) format.value = "auto";
+    if (aspectRatio) aspectRatio.value = "";
     if (frameCount) frameCount.value = "9";
     if (frameDuration) frameDuration.value = "200";
     if (complexity) complexity.value = "auto";
@@ -225,11 +233,12 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
       Object.assign(preset, normalizePresetGenerationOptions({
         image_output_format: format?.value || "auto", image_frame_count: frameCount?.value ?? 9,
         image_frame_duration_ms: frameDuration?.value ?? 200, image_complexity: complexity?.value || "auto",
+        image_aspect_ratio: aspectRatio?.value || "",
       }));
     } catch (invalid) {
       error.textContent = invalid.message;
       error.hidden = false;
-      ({ prompt, image_output_format: format, image_frame_count: frameCount, image_frame_duration_ms: frameDuration, image_complexity: complexity }[invalid.field] || name).focus();
+      ({ prompt, image_output_format: format, image_frame_count: frameCount, image_frame_duration_ms: frameDuration, image_complexity: complexity, image_aspect_ratio: aspectRatio }[invalid.field] || name).focus();
       return;
     }
     setSaving(true);

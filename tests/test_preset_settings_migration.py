@@ -23,6 +23,7 @@ class PresetSettingsMigrationTest(unittest.TestCase):
             "image_frame_count": 12,
             "image_frame_duration_ms": 170,
             "image_complexity": "high",
+            "image_aspect_ratio": "",
             **extra,
         }
 

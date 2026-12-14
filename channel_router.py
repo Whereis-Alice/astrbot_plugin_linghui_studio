@@ -446,6 +446,12 @@ class DrawingChannelRouter:
         route_started = time.monotonic()
         final_classification: Optional[GenerationError] = None
         safety_stopped = False
+        preset_aspect_ratio = image_options.get("image_aspect_ratio") or None
+        # Ratio is a routing parameter, independent from the transport's image
+        # format override: choosing a preset ratio must not turn a GIF channel
+        # into an implicit static/auto format request.
+        transport_options = (image_options if image_options.get("image_output_format", "auto") != "auto" else {})
+        requested_aspect_ratio = aspect_ratio or preset_aspect_ratio
 
         for channel_index, channel in enumerate(channels):
             client = await self._client_for(channel)
@@ -467,8 +473,8 @@ class DrawingChannelRouter:
             params = resolve_image_generation_params(parameter_prompt,
                 channel.get("image_resolution") or "1K",
                 channel.get("image_aspect_ratio") or "1:1",
-                resolution=resolution, aspect_ratio=aspect_ratio)
-            effective_ratio = params["aspect_ratio"] if channel.get("image_aspect_ratio") or prefer_config_aspect_ratio else aspect_ratio
+                resolution=resolution, aspect_ratio=requested_aspect_ratio)
+            effective_ratio = params["aspect_ratio"] if (preset_aspect_ratio or channel.get("image_aspect_ratio") or prefer_config_aspect_ratio) else aspect_ratio
             effective_resolution = params["resolution"] if channel.get("image_resolution") or prefer_config_aspect_ratio else resolution
             try:
                 for resolved_model in self._models_for(model, channel, use_text_to_image_api, bool(images)):
@@ -480,7 +486,7 @@ class DrawingChannelRouter:
                                 use_text_to_image_api=use_text_to_image_api,
                                 aspect_ratio=effective_ratio,
                                 resolution=effective_resolution,
-                                **({"image_options": image_options} if image_options else {}),
+                                **({"image_options": transport_options} if transport_options else {}),
                             )
                         except asyncio.CancelledError:
                             raise

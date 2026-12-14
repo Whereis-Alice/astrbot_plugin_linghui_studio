@@ -23,9 +23,11 @@
 
 优先级：请求显式指定渠道 → 预设有序渠道列表 → 当前会话渠道 → 全局默认。预设使用各渠道配置的模型，不受会话模型切换影响；显式指定的模型仍优先。渠道被删除、禁用或不允许参考图时明确提示修复绑定；额度耗尽时可尝试其余所选渠道。
 
-原生配置在“【提示词与预设】预设设置”中同时维护渠道和图片参数。配置示例：`preset_generation_options: [{"preset": "动图画", "channel_ids": ["miku", "orb"], "image_output_format": "gif", "image_frame_count": 12, "image_frame_duration_ms": 170}]`。`channel_ids` 为有序列表，空列表表示跟随会话和默认路由。旧版 `preset_channel_bindings` 会自动迁移，旧导出仍可导入。
+原生配置在“【提示词与预设】预设设置”中同时维护渠道和图片参数。配置示例：`preset_generation_options: [{"preset": "动图画", "channel_ids": ["miku", "orb"], "image_output_format": "gif", "image_frame_count": 12, "image_frame_duration_ms": 170, "image_aspect_ratio": "16:9"}]`。`channel_ids` 为有序列表，空列表表示跟随会话和默认路由。旧版 `preset_channel_bindings` 会自动迁移，旧导出仍可导入。
 
-预设可独立设置输出格式与 GIF 帧参数，保存在 `preset_generation_options`，无需复制渠道。将输出格式设为 GIF 即在该预设的每次请求中传递动画参数；自动表示跟随渠道设置。详见 [GIF 预设配置](GIF.md)。完整配置导入导出会保留参数和渠道顺序，预设改名时同步迁移。
+预设可独立设置输出格式、画面比例与 GIF 帧参数，保存在 `preset_generation_options`，无需复制渠道。画面比例可选 `1:1`、`16:9`、`9:16`、`5:4`、`4:5`、`4:3`、`3:4`、`3:2`、`2:3` 或 `21:9`；留空时沿用本次提示词与绘图渠道的原有比例解析，调用时明确指定的比例优先。普通图片会按比例映射尺寸；GIF 请求沿用现有 `auto` 尺寸策略。将输出格式设为 GIF 即在该预设的每次请求中传递动画参数；自动表示跟随渠道设置。详见 [GIF 预设配置](GIF.md)。完整配置导入导出会保留参数和渠道顺序，预设改名时同步迁移。
+
+Dashboard 的提示词预设区占满页面宽度，可整体收起；每个预设显示名称、提示词摘要和生成参数，展开后编辑。预设区展开状态会在当前浏览器中保存。提示词处理模型位于预设区下方。
 
 ## 参考图配置
 

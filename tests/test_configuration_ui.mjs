@@ -29,6 +29,18 @@ test("the settings page removes obsolete inputs and offers one ordered selfie se
   for (const heading of ["命令与冷却", "QQ 图片发送", "结果与失败提示", "批量任务", "记录缓存"]) assert.ok(html.includes(`<h2>${heading}</h2>`));
 });
 
+test("prompt presets and persona settings use the available page width", () => {
+  const promptPage = html.split('<section id="tab-prompts"')[1]?.split('<section id="tab-persona"')[0] || "";
+  assert.ok(promptPage);
+  assert.match(promptPage, /class="section-block prompt-presets-section"/);
+  assert.match(promptPage, /<details id="preset-collection" class="preset-collection" open>/);
+  assert.match(promptPage, /class="section-block prompt-processor-section"/);
+  assert.doesNotMatch(promptPage, /two-columns/);
+  assert.match(html, /id="preset-create-aspect-ratio"/);
+  assert.match(app, /data-preset="image_aspect_ratio"/);
+  assert.doesNotMatch(html, /id="tab-persona" class="tab-pane">\s*<div class="two-columns"/);
+});
+
 test("selfie choices include only enabled reference-capable channels without mutating them", () => {
   const candidates = new Function(`return (${functionSource("personaChannelCandidates")});`)();
   const channels = [{ id: "orb" }, { id: "text", reference_image_enabled: false }, { id: "disabled", enabled: false }, { id: "miku", enabled: true, reference_image_enabled: true }];
@@ -80,7 +92,7 @@ test("configuration hydration uses current form IDs and restores ordered selfie 
     renderChannels: noOp,
     renderPersonaChannels: (selection) => { restored = selection; },
     renderPresets: noOp, renderReferenceSelector: noOp, renderPersonaImages: noOp,
-    renderReferenceImages: noOp, renderRouteHealth: noOp, renderStudio: noOp,
+    renderReferenceImages: noOp, renderPresetReferenceManager: noOp, renderRouteHealth: noOp, renderStudio: noOp,
     renderPersonaState: noOp, renderStudioChannelOptions: noOp,
   };
   const hydrate = new Function(...Object.keys(dependencies), `return (${functionSource("hydrateFields")});`)(...Object.values(dependencies));

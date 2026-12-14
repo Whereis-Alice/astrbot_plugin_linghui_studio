@@ -1,3 +1,9 @@
+## v3.19.9
+
+- Add per-preset aspect ratio with an empty value inheriting the existing prompt and channel resolution; an explicitly requested ratio takes priority.
+- Rebuild the preset editor as a full-width, collapsible collection with readable preset summaries and expanded editing space; move prompt-processing settings below it and persist the collection's fold state.
+- Expand the persona page to use the available width instead of leaving an empty second column.
+
 ## v3.19.8
 
 - Keep preset references attached when a preset is renamed, including simultaneous name swaps; reject renames that would overwrite another preset's saved references.

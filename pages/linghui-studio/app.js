@@ -1,5 +1,5 @@
 import { createImageViewer } from "./image-viewer.js?v=3.14.0";
-import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.8";
+import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.9";
 
 const bridge = window.AstrBotPluginPage || {
   ready: async () => ({}),
@@ -89,11 +89,19 @@ const titles = {
 
 const byId = (id) => document.getElementById(id);
 const PRESET_SORT_KEY = "linghui-studio-preset-sort";
+const PRESET_COLLECTION_KEY = "linghui-studio-preset-collection-open";
 const PRESET_SORTS = new Set(["grouped", "name_asc", "name_desc"]);
 try {
   const storedSort = window.localStorage.getItem(PRESET_SORT_KEY);
   if (PRESET_SORTS.has(storedSort)) state.presetSort = storedSort;
 } catch { /* 使用默认排序 */ }
+const presetCollection = byId("preset-collection");
+try {
+  if (window.localStorage.getItem(PRESET_COLLECTION_KEY) === "closed") presetCollection.open = false;
+} catch { /* 使用页面默认展开状态 */ }
+presetCollection?.addEventListener("toggle", () => {
+  try { window.localStorage.setItem(PRESET_COLLECTION_KEY, presetCollection.open ? "open" : "closed"); } catch { /* 忽略存储不可用 */ }
+});
 const presetDialog = createPresetDialog({
   getPresets: () => { syncPresetDrafts(); return state.config?.presets || []; },
   getChannels: () => state.config?.channels || [],
@@ -547,6 +555,8 @@ function presetSourceOf(preset) {
 // whatever the current filter hides.
 function renderPresets() {
   const presets = state.config?.presets || [];
+  const openPresetNames = new Set([...byId("preset-list").querySelectorAll(".preset-row[open]")]
+    .map((row) => presets[Number(row.dataset.presetIndex)]?.name).filter(Boolean));
   const keyword = String(state.presetKeyword || "").trim().toLowerCase();
   const wanted = state.presetSource || "all";
   let visible = 0;
@@ -559,16 +569,24 @@ function renderPresets() {
     const referenceKey = preset.original_name || preset.name;
     const referenceCount = presetReferenceImages(referenceKey).length;
     const haystack = `${preset.name || ""}\n${preset.prompt || ""}`.toLowerCase();
+    const promptPreview = String(preset.prompt || "").replace(/\s+/g, " ").trim();
     const hidden = (wanted !== "all" && source !== wanted) || (keyword && !haystack.includes(keyword));
     if (!hidden) visible += 1;
     return `
-    <div class="preset-row${hidden ? " is-filtered" : ""}" data-preset-index="${index}" data-preset-source="${source}">
-      <div class="preset-badges"><span class="preset-badge preset-badge-${source}" title="${escapeHtml(badge.title)}">${badge.icon} ${escapeHtml(badge.label)}</span><span class="preset-output-badge" data-preset-output-badge ${!preset.image_output_format || preset.image_output_format === "auto" ? "hidden" : ""}>${preset.image_output_format === "gif" ? "GIF 动图" : escapeHtml(String(preset.image_output_format || "").toUpperCase())}</span><span class="preset-route-badge" data-preset-channel-badge title="${escapeHtml(selectedChannels.join(" → "))}" ${selectedChannels.length ? "" : "hidden"}>${selectedChannels.length > 1 ? `${selectedChannels.length} 个渠道` : escapeHtml(selectedChannels[0] || "")}</span></div>
-      <input data-preset="name" value="${escapeHtml(preset.name)}" placeholder="预设名" aria-label="预设名称" />
-      <div class="preset-request-fields"><div class="preset-inline-field"><span>渠道</span>${presetChannelPicker(state.config?.channels || [], selectedChannels)}</div>${presetGenerationFields(preset)}</div>
-      <textarea data-preset="prompt" rows="3" placeholder="提示词">${escapeHtml(preset.prompt)}</textarea>
-      <div class="preset-row-actions"><button class="quiet-action preset-reference-action" type="button" data-preset-reference-open="${escapeHtml(referenceKey)}">参考图${referenceCount ? ` · ${referenceCount}` : ""}</button><button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">×</button></div>
-    </div>`;
+    <details class="preset-row${hidden ? " is-filtered" : ""}" data-preset-index="${index}" data-preset-source="${source}" ${openPresetNames.has(preset.name) ? "open" : ""}>
+      <summary class="preset-row-summary">
+        <span class="preset-summary-source preset-badge-${source}" title="${escapeHtml(badge.title)}">${badge.icon} ${escapeHtml(badge.label)}</span>
+        <span class="preset-summary-copy"><strong data-preset-summary-name>${escapeHtml(preset.name || "未命名预设")}</strong><small data-preset-summary-prompt>${escapeHtml(promptPreview || "尚未填写提示词").slice(0, 180)}${promptPreview.length > 180 ? "…" : ""}</small></span>
+        <span class="preset-summary-meta"><span class="preset-output-badge" data-preset-output-badge>${preset.image_output_format === "gif" ? "GIF 动图" : !preset.image_output_format || preset.image_output_format === "auto" ? "跟随渠道" : escapeHtml(String(preset.image_output_format).toUpperCase())}</span><span class="preset-aspect-badge" data-preset-aspect-badge>${escapeHtml(preset.image_aspect_ratio || "默认比例")}</span><span class="preset-route-badge" data-preset-channel-badge title="${escapeHtml(selectedChannels.join(" → "))}" ${selectedChannels.length ? "" : "hidden"}>${selectedChannels.length > 1 ? `${selectedChannels.length} 个渠道` : escapeHtml(selectedChannels[0] || "")}</span><span class="preset-reference-count" ${referenceCount ? "" : "hidden"}>参考图 ${referenceCount}</span></span>
+        <span class="preset-row-chevron" aria-hidden="true">⌄</span>
+      </summary>
+      <div class="preset-row-body">
+        <label class="field preset-name-field"><span>预设名称</span><input data-preset="name" value="${escapeHtml(preset.name)}" placeholder="预设名" aria-label="预设名称" /></label>
+        <div class="preset-request-fields"><label class="field"><span>指定渠道与回退顺序</span>${presetChannelPicker(state.config?.channels || [], selectedChannels)}<small class="field-hint">全部取消时跟随默认路由。</small></label>${presetGenerationFields(preset)}</div>
+        <label class="field full preset-prompt-field"><span>提示词</span><textarea data-preset="prompt" rows="8" placeholder="提示词">${escapeHtml(preset.prompt)}</textarea><small class="field-hint">建议把稳定的画面要求写在预设中；单次要求仍可在调用时追加。</small></label>
+        <div class="preset-row-actions"><button class="quiet-action preset-reference-action" type="button" data-preset-reference-open="${escapeHtml(referenceKey)}">参考图${referenceCount ? ` · ${referenceCount}` : ""}</button><button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">删除预设</button></div>
+      </div>
+    </details>`;
   }).join("");
   byId("preset-list").innerHTML = markup || '<p class="empty">尚未配置预设。</p>';
   if (presets.length && !visible) {
@@ -581,6 +599,8 @@ function renderPresets() {
       ? `${visible}/${presets.length} 个 · 📌 ${counts.default} ✏️ ${counts.modified} ✨ ${counts.custom}`
       : "暂无预设";
   }
+  const collectionCount = byId("preset-collection-count");
+  if (collectionCount) collectionCount.textContent = presets.length ? `${visible} / ${presets.length} 项显示 · ${counts.custom} 自定义 · ${counts.modified} 改过 · ${counts.default} 自带` : "暂无预设";
   document.querySelectorAll("[data-preset-source]").forEach((node) => {
     if (node.classList.contains("preset-chip")) {
       node.classList.toggle("is-active", node.dataset.presetSource === wanted);
@@ -2464,11 +2484,22 @@ byId("preset-filter")?.addEventListener("input", (event) => {
 });
 function updatePresetRowDraft(row) {
   syncPresetDrafts();
+  const preset = state.config.presets[Number(row.dataset.presetIndex)];
+  const summaryName = row.querySelector("[data-preset-summary-name]");
+  const summaryPrompt = row.querySelector("[data-preset-summary-prompt]");
+  if (summaryName) summaryName.textContent = preset?.name || "未命名预设";
+  if (summaryPrompt) {
+    const preview = String(preset?.prompt || "").replace(/\s+/g, " ").trim();
+    summaryPrompt.textContent = preview ? `${preview.slice(0, 180)}${preview.length > 180 ? "…" : ""}` : "尚未填写提示词";
+  }
   const format = row.querySelector('[data-preset="image_output_format"]')?.value || "auto";
   row.querySelectorAll("[data-preset-gif-option]").forEach((field) => { field.hidden = format !== "gif"; });
   const badge = row.querySelector("[data-preset-output-badge]");
-  if (badge) { badge.hidden = format === "auto"; badge.textContent = format === "gif" ? "GIF 动图" : format.toUpperCase(); }
-  const channels = presetChannelIds(state.config.presets[Number(row.dataset.presetIndex)]);
+  if (badge) badge.textContent = format === "auto" ? "跟随渠道" : format === "gif" ? "GIF 动图" : format.toUpperCase();
+  const ratio = row.querySelector('[data-preset="image_aspect_ratio"]')?.value || "";
+  const aspectBadge = row.querySelector("[data-preset-aspect-badge]");
+  if (aspectBadge) aspectBadge.textContent = ratio || "默认比例";
+  const channels = presetChannelIds(preset);
   const channelBadge = row.querySelector("[data-preset-channel-badge]");
   if (channelBadge) { channelBadge.hidden = !channels.length; channelBadge.textContent = channels.length > 1 ? `${channels.length} 个渠道` : channels[0] || ""; channelBadge.title = channels.join(" → "); }
   setSaveState("预设有未保存修改");

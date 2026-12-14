@@ -25,6 +25,17 @@ class PresetOptionsValidationTest(unittest.TestCase):
         self.assertEqual(self.options.resolve_preset_generation_options(config, "GIF表情"), {})
         self.assertEqual(self.options.resolve_preset_generation_options({}, "照片"), {})
 
+    def test_preset_ratio_is_independent_from_output_format(self):
+        rows = self.options.normalize_preset_generation_options(
+            [{"preset": "动图", "image_output_format": "auto", "image_aspect_ratio": "9：16"}], {"动图"})
+        self.assertEqual(rows[0]["image_aspect_ratio"], "9:16")
+        self.assertEqual(self.options.resolve_preset_generation_options(
+            {"preset_generation_options": rows}, "动图"), {"image_aspect_ratio": "9:16"})
+        for ratio in ("2:1", "square", 9):
+            with self.subTest(ratio=ratio), self.assertRaises(ValueError):
+                self.options.normalize_preset_generation_options(
+                    [{"preset": "动图", "image_aspect_ratio": ratio}], {"动图"})
+
     def test_validation_rejects_duplicates_unknown_names_and_invalid_frame_fields(self):
         normalize = self.options.normalize_preset_generation_options
         for rows in (
@@ -33,6 +44,7 @@ class PresetOptionsValidationTest(unittest.TestCase):
             [{"preset": "动图", "image_frame_count": True}],
             [{"preset": "动图", "image_frame_count": 17}],
             [{"preset": "动图", "image_frame_duration_ms": 167}],
+            [{"preset": "动图", "image_aspect_ratio": "2:1"}],
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 normalize(rows, {"动图"})
@@ -114,6 +126,7 @@ class SharedChannelPresetTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.router._clients["miku"]._request_image_options.get())
 
     async def test_reference_edit_gets_preset_options_for_25_model(self):
+        self.router.config["preset_generation_options"][0]["image_aspect_ratio"] = "9:16"
         result = await self.router.call_api([png_bytes("green")], "gentle loop", "gpt-image-2.5-sunburst", preset_name="动图画")
         self.assertEqual(result, self.animation)
         url, fields = self.requests[0]
@@ -121,6 +134,56 @@ class SharedChannelPresetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["output_format"], "gif")
         self.assertEqual(fields["frame_count"], "12")
         self.assertEqual(fields["frame_duration_ms"], "170")
+        # GIF requests keep the API's automatic frame dimensions while the
+        # preset ratio remains a separate generation parameter.
+        self.assertEqual(fields["size"], "auto")
+
+    async def test_static_preset_ratio_and_explicit_call_ratio(self):
+        self.router.config["preset_generation_options"].append(
+            {"preset": "纵图", "image_aspect_ratio": "9:16"})
+        generated = await self.router.call_api([], "make a square 1:1 image", "gpt-image-2.5-sunburst", preset_name="纵图")
+        explicit = await self.router.call_api([], "make a square 1:1 image", "gpt-image-2.5-sunburst",
+            preset_name="纵图", aspect_ratio="16:9")
+        self.assertEqual((generated, explicit), (self.still, self.still))
+        self.assertEqual([fields["size"] for _, fields in self.requests], ["720x1280", "1280x720"])
+
+    async def test_ratio_only_preset_does_not_replace_channel_gif_format(self):
+        self.router.config["drawing_channels"][0].update(image_output_format="gif", image_frame_count=5)
+        self.router.config["preset_generation_options"].append(
+            {"preset": "竖向动图", "image_output_format": "auto", "image_aspect_ratio": "9:16"})
+        result = await self.router.call_api([], "loop", "gpt-image-2.5-sunburst", preset_name="竖向动图")
+        self.assertEqual(result, self.animation)
+        fields = self.requests[0][1]
+        self.assertEqual(fields["output_format"], "gif")
+        self.assertEqual(fields["frame_count"], 5)
+        self.assertEqual(fields["size"], "auto")
+
+    async def test_concurrent_static_preset_ratios_are_isolated(self):
+        self.router.config["preset_generation_options"].extend([
+            {"preset": "纵图", "image_aspect_ratio": "9:16"},
+            {"preset": "横图", "image_aspect_ratio": "16:9"},
+        ])
+        results = await asyncio.gather(
+            self.router.call_api([], "image", "gpt-image-2.5-sunburst", preset_name="纵图"),
+            self.router.call_api([], "image", "gpt-image-2.5-sunburst", preset_name="横图"),
+        )
+        self.assertEqual(results, [self.still, self.still])
+        self.assertEqual(sorted(fields["size"] for _, fields in self.requests), ["1280x720", "720x1280"])
+
+    async def test_empty_preset_ratio_keeps_prompt_ratio(self):
+        self.router.config["preset_generation_options"].append(
+            {"preset": "自动比例", "image_aspect_ratio": ""})
+        result = await self.router.call_api([], "make a wide 16:9 image", "gpt-image-2.5-sunburst", preset_name="自动比例")
+        self.assertEqual(result, self.still)
+        self.assertEqual(self.requests[0][1]["size"], "1280x720")
+
+    async def test_empty_preset_ratio_keeps_channel_default(self):
+        self.router.config["drawing_channels"][0]["image_aspect_ratio"] = "9:16"
+        self.router.config["preset_generation_options"].append(
+            {"preset": "渠道默认", "image_aspect_ratio": ""})
+        result = await self.router.call_api([], "make an image", "gpt-image-2.5-sunburst", preset_name="渠道默认")
+        self.assertEqual(result, self.still)
+        self.assertEqual(self.requests[0][1]["size"], "720x1280")
 
     async def test_auto_follows_channel_and_explicit_png_overrides_channel_gif(self):
         self.router.config["drawing_channels"][0].update(image_output_format="gif", image_frame_count=5)

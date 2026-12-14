@@ -319,7 +319,8 @@
             "image_output_format": "gif",
             "image_frame_count": 9,
             "image_frame_duration_ms": 200,
-            "image_complexity": "auto"
+            "image_complexity": "auto",
+            "image_aspect_ratio": ""
           }
         ],
         "templates": {
@@ -353,6 +354,25 @@
                   "gif"
                 ],
                 "default": "auto"
+              },
+              "image_aspect_ratio": {
+                "type": "string",
+                "description": "预设画面比例",
+                "hint": "留空沿用调用时的提示词或渠道默认比例；调用方显式指定比例时优先使用调用方设置。",
+                "options": [
+                  "",
+                  "1:1",
+                  "16:9",
+                  "9:16",
+                  "5:4",
+                  "4:5",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3",
+                  "21:9"
+                ],
+                "default": ""
               },
               "image_frame_count": {
                 "type": "int",

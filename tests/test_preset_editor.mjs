@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 
 const source = await readFile(new URL("../pages/linghui-studio/preset-editor.js", import.meta.url), "utf8");
 const { capturePresetDrafts, createPresetDialog, movePresetChannel, normalizePresetGenerationOptions, presetChannelIds, presetChannelOptions, presetChannelPicker, presetGenerationFields, sortedPresetEntries, validateNewPreset } = await import(`data:text/javascript;base64,${Buffer.from(`${source}\n//# sourceURL=linghui-preset-editor.js`).toString("base64")}`);
-const defaultImageOptions = { image_output_format: "auto", image_frame_count: 9, image_frame_duration_ms: 200, image_complexity: "auto" };
+const defaultImageOptions = { image_output_format: "auto", image_frame_count: 9, image_frame_duration_ms: 200, image_complexity: "auto", image_aspect_ratio: "" };
 
 test("groups custom/modified/default and sorts Chinese names and numbers naturally", () => {
   const presets = [
@@ -121,10 +121,11 @@ test("creating a GIF preset submits the selected existing channels in order and 
     f.node("name").value = "GIF 预设"; f.node("prompt").value = "animate";
     f.node("channel").selectedChannels = ["miku", "orb"];
     f.node("output-format").value = "gif";
+    f.node("aspect-ratio").value = "16:9";
     f.node("frame-count").value = "12";
     f.node("frame-duration-ms").value = "170";
     await f.node("form").emit("submit");
-    assert.deepEqual(f.calls, [{ name: "GIF 预设", prompt: "animate", channel_ids: ["miku", "orb"], channel_id: "miku", ...defaultImageOptions, image_output_format: "gif", image_frame_count: 12, image_frame_duration_ms: 170 }]);
+    assert.deepEqual(f.calls, [{ name: "GIF 预设", prompt: "animate", channel_ids: ["miku", "orb"], channel_id: "miku", ...defaultImageOptions, image_output_format: "gif", image_frame_count: 12, image_frame_duration_ms: 170, image_aspect_ratio: "16:9" }]);
   } finally { f.restore(); }
 });
 
@@ -227,7 +228,7 @@ test("ordered picker shows primary/fallback, unavailable chosen targets and esca
 
 test("renaming and filtered drafts retain channel order and GIF options until save", () => {
   const presets = [{ name: "动图画", original_name: "动图画", prompt: "old", channel_id: "miku", channel_ids: ["miku", "orb"], ...defaultImageOptions }];
-  const fields = { name: "动图画2", prompt: "new", image_output_format: "gif", image_frame_count: "12", image_frame_duration_ms: "170", image_complexity: "medium" };
+  const fields = { name: "动图画2", prompt: "new", image_output_format: "gif", image_frame_count: "12", image_frame_duration_ms: "170", image_complexity: "medium", image_aspect_ratio: "9:16" };
   const picker = { querySelectorAll: () => [{ value: "orb" }, { value: "miku" }] };
   capturePresetDrafts(presets, { querySelectorAll: () => [{ dataset: { presetIndex: "0" }, querySelector: (selector) => {
     if (selector === "[data-preset-channel-picker]") return picker;
@@ -238,11 +239,13 @@ test("renaming and filtered drafts retain channel order and GIF options until sa
   assert.equal(presets[0].channel_id, "orb");
   assert.equal(presets[0].original_name, "动图画");
   assert.equal(presets[0].name, "动图画2");
-  assert.deepEqual(normalizePresetGenerationOptions(presets[0]), { image_output_format: "gif", image_frame_count: 12, image_frame_duration_ms: 170, image_complexity: "medium" });
+  assert.deepEqual(normalizePresetGenerationOptions(presets[0]), { image_output_format: "gif", image_frame_count: 12, image_frame_duration_ms: 170, image_complexity: "medium", image_aspect_ratio: "9:16" });
 });
 
 test("animation option validation covers count, duration, types and static defaults", () => {
   assert.deepEqual(normalizePresetGenerationOptions(), defaultImageOptions);
+  assert.equal(normalizePresetGenerationOptions({ image_aspect_ratio: "16:9" }).image_aspect_ratio, "16:9");
+  assert.throws(() => normalizePresetGenerationOptions({ image_aspect_ratio: "7:7" }), /比例无效/);
   for (const image_frame_count of ["", 1, 17, 2.5, "bad"]) assert.throws(() => normalizePresetGenerationOptions({ image_output_format: "gif", image_frame_count }));
   for (const image_frame_duration_ms of ["", 19, 2001, 167, "bad"]) assert.throws(() => normalizePresetGenerationOptions({ image_output_format: "gif", image_frame_duration_ms }));
   assert.throws(() => normalizePresetGenerationOptions({ image_output_format: "svg" }));

@@ -33,7 +33,8 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
 
     def options(self, name="动图画", **overrides):
         return {"preset": name, "image_output_format": "gif", "image_frame_count": 12,
-                "image_frame_duration_ms": 170, "image_complexity": "high", **overrides}
+                "image_frame_duration_ms": 170, "image_complexity": "high", "image_aspect_ratio": "",
+                **overrides}
 
     async def save(self, payload):
         self.api._json_body = AsyncMock(return_value=payload)
@@ -59,13 +60,14 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row("静态")["image_output_format"], "auto")
 
     async def test_legacy_payload_and_rename_keep_options_then_deletion_removes_them(self):
-        self.conf["preset_generation_options"] = [self.options()]
+        self.conf["preset_generation_options"] = [self.options(image_aspect_ratio="9:16")]
         response = await self.save({"presets": [
             {"name": "改名动图", "original_name": "动图画", "prompt": "still loops"},
             {"name": "静态", "prompt": "keep still"},
         ]})
         self.assertTrue(response["success"])
         self.assertEqual(self.row("改名动图")["image_frame_duration_ms"], 170)
+        self.assertEqual(self.row("改名动图")["image_aspect_ratio"], "9:16")
         self.assertEqual(self.conf["preset_generation_options"][0]["preset"], "改名动图")
         response = await self.save({"presets": [{"name": "静态", "prompt": "keep still"}]})
         self.assertTrue(response["success"])
@@ -272,7 +274,7 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
         before = copy.deepcopy(self.conf)
         invalid = ({"image_frame_count": 1}, {"image_frame_count": True},
                    {"image_frame_duration_ms": 171}, {"image_output_format": "svg"},
-                   {"image_complexity": "max"})
+                   {"image_complexity": "max"}, {"image_aspect_ratio": "2:1"})
         for values in invalid:
             with self.subTest(values=values):
                 result, status = await self.save({"settings": {"model": "must-not-change"}, "presets": [
@@ -297,12 +299,13 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
     async def test_create_gif_preset_validates_options_and_existing_channel_before_writing(self):
         self.api._json_body = AsyncMock(return_value={
             "name": "新动图", "prompt": "loop", "channel_id": "miku",
-            **{key: value for key, value in self.options().items() if key != "preset"},
+            **{key: value for key, value in self.options(image_aspect_ratio="4:3").items() if key != "preset"},
         })
         result = await self.api.preset_create()
         self.assertTrue(result["success"])
         self.assertEqual(result["preset"]["image_output_format"], "gif")
         self.assertEqual(result["preset"]["image_frame_count"], 12)
+        self.assertEqual(result["preset"]["image_aspect_ratio"], "4:3")
         self.assertEqual(result["preset"]["channel_id"], "miku")
         self.assertEqual(self.conf["drawing_channels"][0]["image_output_format"], "auto")
         self.api._json_body = AsyncMock(return_value={
@@ -353,7 +356,7 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row()["channel_ids"], ["miku"])
 
     def test_export_import_preserves_preset_options_as_objects(self):
-        self.conf["preset_generation_options"] = [self.options()]
+        self.conf["preset_generation_options"] = [self.options(image_aspect_ratio="9:16")]
         document = self.api._export_config_document()
         options = document["config"]["preset_generation_options"]
         self.assertIsInstance(options, list)
@@ -363,6 +366,7 @@ class PresetImageOptionsDashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(normalized["preset_generation_options"], list)
         self.assertEqual(normalized["preset_generation_options"][0]["image_output_format"], "gif")
         self.assertEqual(normalized["preset_generation_options"][0]["image_frame_duration_ms"], 170)
+        self.assertEqual(normalized["preset_generation_options"][0]["image_aspect_ratio"], "9:16")
         with self.assertRaises(ValueError):
             self.api._normalize_import_config({"preset_generation_options": [self.options("missing")]})
 

@@ -11,11 +11,12 @@ from .configuration_cleanup import LEGACY_ACCESS_KEYS
 
 IMAGE_OPTION_KEYS = (
     "image_output_format", "image_frame_count", "image_frame_duration_ms", "image_complexity",
+    "image_aspect_ratio",
 )
 DEFAULT_PRESET_GENERATION_OPTIONS = [{
     "__template_key": "preset_generation_option", "preset": "GIF表情",
     "image_output_format": "gif", "image_frame_count": 9,
-    "image_frame_duration_ms": 200, "image_complexity": "auto",
+    "image_frame_duration_ms": 200, "image_complexity": "auto", "image_aspect_ratio": "",
 }]
 
 PRESET_SETTINGS_KEYS = ["preset_generation_options", "preset_channel_bindings", "preset_config_version"]
@@ -177,8 +178,11 @@ def store_preset_settings(config: Any, options: Any = None, bindings: Any = None
 
 
 def resolve_preset_generation_options(config: Any, preset_name: str) -> dict[str, Any]:
-    """An explicit format overrides this request; auto inherits the channel."""
+    """Resolve format and ratio independently, leaving empty values inherited."""
     if not preset_name:
         return {}
     options = preset_options_map(config).get(preset_name, {})
-    return dict(options) if options.get("image_output_format", "auto") != "auto" else {}
+    result = dict(options) if options.get("image_output_format", "auto") != "auto" else {}
+    if options.get("image_aspect_ratio"):
+        result["image_aspect_ratio"] = options["image_aspect_ratio"]
+    return result
