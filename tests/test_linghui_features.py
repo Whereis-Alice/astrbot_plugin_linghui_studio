@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 
 from PIL import Image
 
+from configuration_layout import flatten_schema
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE = "linghui_test_package"
@@ -105,20 +107,26 @@ class AccessPolicyTest(unittest.TestCase):
 
 class ConfigurationDocumentationTest(unittest.TestCase):
     def test_schema_fields_have_user_facing_hints(self):
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        grouped_schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+
+        for name, definition in grouped_schema.items():
+            self.assertEqual(definition.get("type"), "object", f"{name} is not a configuration group")
+            self.assertIsInstance(definition.get("collapsed"), bool, f"{name} is missing its fold state")
+            self.assertTrue(definition.get("description"), f"{name} is missing a group description")
+            self.assertTrue(definition.get("hint"), f"{name} is missing a group hint")
+            self.assertTrue(definition.get("items"), f"{name} has no configuration fields")
+
+        schema = flatten_schema(grouped_schema)
 
         for name, definition in schema.items():
             self.assertTrue(definition.get("hint"), f"{name} is missing a configuration hint")
-            self.assertTrue(
-                str(definition.get("description", "")).startswith("【"),
-                f"{name} is missing its configuration module label",
-            )
+            self.assertTrue(definition.get("description"), f"{name} is missing a configuration description")
             for template in (definition.get("templates") or {}).values():
                 for field_name, field in (template.get("items") or {}).items():
                     self.assertTrue(field.get("hint"), f"{name}.{field_name} is missing a configuration hint")
 
     def test_current_runtime_settings_remain_configurable_and_retired_settings_are_gone(self):
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         expected = {
             "interface_mode", "base_url", "api_keys", "model_list", "model",
             "text_to_image_model", "text_to_image_api_url", "text_to_image_api_keys",
@@ -147,7 +155,7 @@ class ConfigurationDocumentationTest(unittest.TestCase):
         self.assertTrue({"base_url", "api_keys", "model", "image_resolution", "image_aspect_ratio"}.issubset(channel_fields))
 
     def test_default_presets_keep_upstream_pack_and_linghui_additions(self):
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         entries = schema["prompt_list"]["default"]
         names = [entry.split(":", 1)[0] for entry in entries]
         upstream_names = {
@@ -1473,7 +1481,7 @@ class PresetProvenanceTest(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         cls.DataManager = _load_module("data_manager").DataManager
         cls.DashboardApi = _load_module("dashboard_api", with_quart=True)
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         cls.shipped_entries = list(schema["prompt_list"]["default"])
         first_name, first_prompt = cls.shipped_entries[0].split(":", 1)
         cls.first_name = first_name.strip()

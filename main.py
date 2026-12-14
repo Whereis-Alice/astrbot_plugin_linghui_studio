@@ -28,6 +28,7 @@ from .access_session import access_session_key
 from .channel_router import DrawingChannelRouter
 from .channel_policy import extract_channel_option
 from .configuration_cleanup import REMOVED_CONFIG_KEYS, cleanup_removed_config, restore_legacy_access_snapshot
+from .configuration_layout import FlatConfigView, flatten_schema, flatten_grouped_config, migrate_native_flat_config
 from .error_classify import safe_error_summary
 from .session_overrides import SessionOverrideStore
 from .batch_policy import BatchFailureGuard, policy_label
@@ -80,15 +81,25 @@ from .requester_tag import (
 )
 
 # AstrBot imports this module before loading its schema and removing old keys.
-# Capture only our migration fields here; all mutation/persistence stays in initialize().
+# Preserve legacy-only migration fields, then atomically move flat values into
+# the new object groups before AstrBot constructs AstrBotConfig.
+_PLUGIN_SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "_conf_schema.json")
+try:
+    with open(_PLUGIN_SCHEMA_PATH, "r", encoding="utf-8") as _schema_file:
+        _PLUGIN_CONFIG_SCHEMA = json.load(_schema_file)
+except (OSError, ValueError, json.JSONDecodeError):
+    _PLUGIN_CONFIG_SCHEMA = {}
+
 try:
     from astrbot.core.utils.astrbot_path import get_astrbot_data_path
     _PRE_SCHEMA_CONFIG_PATH = os.path.abspath(os.path.join(
         get_astrbot_data_path(), "config", f"{os.path.basename(os.path.dirname(__file__))}_config.json",
     ))
-    _PRE_SCHEMA_PRESET_SNAPSHOT = snapshot_native_preset_settings(_PRE_SCHEMA_CONFIG_PATH)
 except (ImportError, OSError, TypeError, ValueError):
     _PRE_SCHEMA_CONFIG_PATH, _PRE_SCHEMA_PRESET_SNAPSHOT = "", {}
+else:
+    _PRE_SCHEMA_PRESET_SNAPSHOT = snapshot_native_preset_settings(_PRE_SCHEMA_CONFIG_PATH)
+    migrate_native_flat_config(_PRE_SCHEMA_CONFIG_PATH, _PLUGIN_SCHEMA_PATH)
 
 # 内置叛逆词库 - 用于LLM判断时增加个性化回复
 # 注意：避免使用"画"字，因为人设拍照等场景不适合
@@ -320,15 +331,27 @@ class LinghuiStudioPlugin(Star):
 
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
+        global _PRE_SCHEMA_PRESET_SNAPSHOT
+
+        # AstrBot 4.30 stores each schema object group as a nested config
+        # object. Keep the plugin's established flat-key access behind a view.
+        config = FlatConfigView(config, _PLUGIN_CONFIG_SCHEMA)
         self.conf = config
         # The removed schema entry may be absent from the runtime config. Read
         # it before any startup save can overwrite the old native JSON.
         native_path = getattr(config, "config_path", "")
-        snapshot = self._read_native_config_values(PRESET_SETTINGS_KEYS)
+        pre_schema_snapshot = {}
         if native_path and os.path.normcase(os.path.abspath(native_path)) == os.path.normcase(_PRE_SCHEMA_CONFIG_PATH):
-            snapshot = {**_PRE_SCHEMA_PRESET_SNAPSHOT, **snapshot}
+            pre_schema_snapshot = {
+                **_PRE_SCHEMA_PRESET_SNAPSHOT,
+            }
+        snapshot = self._read_native_config_values(PRESET_SETTINGS_KEYS)
+        if pre_schema_snapshot:
+            snapshot = {**snapshot, **pre_schema_snapshot}
         restore_legacy_preset_snapshot(config, snapshot)
         restore_legacy_access_snapshot(config, snapshot)
+        if pre_schema_snapshot:
+            _PRE_SCHEMA_PRESET_SNAPSHOT = {}
 
         self.data_mgr = DataManager(StarTools.get_data_dir(), config)
         self.img_mgr = ImageManager(config)
@@ -609,7 +632,7 @@ class LinghuiStudioPlugin(Star):
                 return {}
 
             defaults = {}
-            for key, item in schema.items():
+            for key, item in flatten_schema(schema).items():
                 if isinstance(item, dict) and "default" in item:
                     defaults[key] = item.get("default")
             return defaults
@@ -690,7 +713,8 @@ class LinghuiStudioPlugin(Star):
                 raw = json.load(file)
             if not isinstance(raw, dict):
                 return {}
-            return {key: raw[key] for key in keys if key in raw}
+            flattened = flatten_grouped_config(raw, _PLUGIN_CONFIG_SCHEMA)
+            return {key: flattened[key] for key in keys if key in flattened}
         except (OSError, TypeError, ValueError, json.JSONDecodeError):
             return {}
 

@@ -2,6 +2,7 @@ import json
 import pathlib
 import unittest
 
+from configuration_layout import flatten_schema
 from preset_descriptions import PRESET_DESCRIPTIONS, preset_description
 
 
@@ -10,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class PresetDescriptionsTest(unittest.TestCase):
     def test_every_shipped_preset_has_a_short_description(self):
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         names = []
         for raw in schema["prompt_list"]["default"]:
             separator = ":" if ":" in raw else "："

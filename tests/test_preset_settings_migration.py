@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from configuration_layout import flatten_schema
 from test_linghui_features import ROOT, _load_module
 
 
@@ -185,7 +186,7 @@ class PresetSettingsMigrationTest(unittest.TestCase):
                 self.assertEqual(config, before)
 
     def test_native_schema_has_one_preset_settings_entry(self):
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         self.assertNotIn("preset_channel_bindings", schema)
         definition = schema["preset_generation_options"]
         self.assertEqual(definition["type"], "template_list")

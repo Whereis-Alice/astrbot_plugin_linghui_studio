@@ -34,10 +34,11 @@ from .utils import is_ambiguous_message_delivery_timeout, norm_id, normalize_api
 
 
 from .channel_policy import normalize_policy as normalize_channel_policy
+from .configuration_layout import flatten_grouped_config, flatten_schema
 
 
 PLUGIN_NAME = "astrbot_plugin_linghui_studio"
-PLUGIN_VERSION = "3.19.4"
+PLUGIN_VERSION = "3.19.6"
 DRAWING_CHANNEL_TEMPLATE_KEY = "drawing_channel"
 _CHANNEL_ID = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -2720,6 +2721,10 @@ class LinghuiDashboardApi:
         return "__KEEP_EXISTING_SECRET__" if str(value or "").strip() else ""
 
     def _schema(self) -> Dict[str, Dict[str, Any]]:
+        raw = self._raw_schema()
+        return flatten_schema(raw)
+
+    def _raw_schema(self) -> Dict[str, Dict[str, Any]]:
         path = Path(__file__).with_name("_conf_schema.json")
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -2869,7 +2874,9 @@ class LinghuiDashboardApi:
         return value
 
     def _normalize_import_config(self, raw_config: Dict[str, Any]) -> tuple[Dict[str, Any], List[str], List[Dict[str, Any]]]:
+        raw_schema = self._raw_schema()
         schema = self._schema()
+        raw_config = flatten_grouped_config(raw_config, raw_schema)
         normalized: Dict[str, Any] = {}
         ignored = [str(key) for key in raw_config if key not in schema and key != "preset_channel_bindings"]
         existing_channels = self._existing_channels()

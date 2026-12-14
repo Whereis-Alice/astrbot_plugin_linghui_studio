@@ -13,6 +13,7 @@ from PIL import ImageOps
 from astrbot import logger
 from .utils import norm_id
 from .quota import global_quota_status, quota_decision
+from .configuration_layout import flatten_schema
 
 
 _GENERATION_PREVIEW_MAX_BYTES = 120 * 1024
@@ -258,7 +259,7 @@ class DataManager:
             schema_path = Path(__file__).resolve().parent / "_conf_schema.json"
             with open(schema_path, "r", encoding="utf-8") as fp:
                 schema = json.load(fp)
-            entries = (schema.get("prompt_list") or {}).get("default") or []
+            entries = (flatten_schema(schema).get("prompt_list") or {}).get("default") or []
             for item in entries:
                 text = str(item or "").strip()
                 sep = ":" if ":" in text else ("：" if "：" in text else "")

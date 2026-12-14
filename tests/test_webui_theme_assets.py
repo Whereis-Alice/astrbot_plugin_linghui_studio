@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import unittest
 
+from configuration_layout import flatten_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE_DIR = ROOT / "pages" / "linghui-studio"
@@ -13,7 +14,7 @@ class WebUiThemeAssetsTest(unittest.TestCase):
         html = (PAGE_DIR / "index.html").read_text(encoding="utf-8")
         stylesheet = (PAGE_DIR / "style.css").read_text(encoding="utf-8")
         api = (ROOT / "dashboard_api.py").read_text(encoding="utf-8")
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         sprite = PAGE_DIR / "assets" / "alice-sprite.png"
         brand_logo = PAGE_DIR / "assets" / "linghui-logo.svg"
 

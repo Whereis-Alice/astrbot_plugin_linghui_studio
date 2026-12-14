@@ -2,6 +2,8 @@ import importlib.util
 import pathlib
 import unittest
 
+from configuration_layout import flatten_schema
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "linghui_persona_dialogue_test",
@@ -74,7 +76,7 @@ class PersonaProgressIntegrationSourceTest(unittest.TestCase):
     def test_schema_explains_extra_persona_request_and_silent_fallback(self):
         import json
 
-        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        schema = flatten_schema(json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8")))
         hint = schema["llm_show_progress"]["hint"]
         self.assertIn("AstrBot 当前人格", hint)
         self.assertIn("多一次小型模型请求", hint)
