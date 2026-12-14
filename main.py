@@ -4858,6 +4858,15 @@ class LinghuiStudioPlugin(Star):
                 allow_context_fallback=False,
             )
 
+        # Direct preset commands bypass the background and batch helpers that
+        # normally attach preset references. Keep the configured preset image
+        # first so user supplied references remain second and later.
+        if (not is_custom_command and self.conf.get("enable_preset_ref_images", True)):
+            preset_images = await self._load_preset_ref_images(preset_name)
+            if preset_images:
+                images = preset_images + images
+                logger.info("已加载 %s 张预设参考图: %s", len(preset_images), preset_name)
+
         if not images and wants_context_image:
             yield event.chain_result([Plain("没找到可继续修改的上文图片，先发图或生成一张再说。")])
             return

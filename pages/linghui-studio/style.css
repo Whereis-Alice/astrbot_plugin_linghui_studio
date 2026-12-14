@@ -764,11 +764,17 @@ h3 { color: var(--subtle); font-size: 14px; }
 .preset-create-panel { display: grid; gap: 16px; padding: 22px; }
 .preset-create-panel h2 { margin: 0 0 6px; color: var(--ink); font-size: 18px; }
 .preset-create-panel textarea { min-height: 180px; max-height: 45dvh; resize: vertical; }
+.preset-create-reference-upload { width: fit-content; }
+.preset-create-reference-upload input { max-width: min(100%, 320px); }
+.preset-reference-setting { margin-bottom: 12px; }
+.preset-row-actions { display: grid; justify-items: end; gap: 4px; min-width: 88px; }
+.preset-reference-action { min-height: 27px; padding: 4px 6px; font-size: 11px; white-space: nowrap; }
+.preset-row-actions .remove-button { justify-self: end; }
 .preset-create-error { margin: 0; color: var(--red); font-size: 13px; overflow-wrap: anywhere; }
 .preset-create-route { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .preset-create-animation { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); }
 .preset-create-animation > small { grid-column: 1 / -1; }
-.preset-row { display: grid; grid-template-columns: 82px 130px minmax(190px, 240px) minmax(0, 1fr) 28px; align-items: start; gap: 8px; }
+.preset-row { display: grid; grid-template-columns: 82px 130px minmax(190px, 240px) minmax(0, 1fr) minmax(88px, auto); align-items: start; gap: 8px; }
 .preset-row.is-filtered { display: none; }
 .preset-row [hidden] { display: none !important; }
 .preset-row textarea { min-height: 72px; height: 100%; resize: vertical; line-height: 1.4; }
@@ -1397,10 +1403,10 @@ html[data-theme="terminal"] .tab-pane.active { animation: none; }
   .credit-form input:nth-child(2) { grid-column: 1 / -1; }
   .preset-toolbar { align-items: stretch; }
   .preset-count { margin-left: 0; }
-  .preset-row { grid-template-columns: auto minmax(0, 1fr) 28px; }
+  .preset-row { grid-template-columns: auto minmax(0, 1fr) 96px; }
   .preset-row > .preset-request-fields { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .preset-row textarea { grid-column: 1 / -1; grid-row: 3; }
-  .preset-row > .remove-button { grid-column: 3; grid-row: 1; }
+  .preset-row > .preset-row-actions { grid-column: 3; grid-row: 1; }
   .preset-create-route { grid-template-columns: 1fr; }
   .preset-create-animation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary-row { grid-template-columns: 1fr auto; }

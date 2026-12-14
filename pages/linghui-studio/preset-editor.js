@@ -156,7 +156,7 @@ function presetGenerationFields(preset = {}) {
 
 export { presetGenerationFields };
 
-export function createPresetDialog({ getPresets, getChannels = () => [], createPreset, onCreated }) {
+export function createPresetDialog({ getPresets, getChannels = () => [], createPreset, uploadReferences, onReferenceUploadError, onCreated }) {
   const dialog = document.getElementById("preset-create-dialog");
   const form = document.getElementById("preset-create-form");
   const name = document.getElementById("preset-create-name");
@@ -167,6 +167,8 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
   const frameCount = document.getElementById("preset-create-frame-count");
   const frameDuration = document.getElementById("preset-create-frame-duration-ms");
   const complexity = document.getElementById("preset-create-complexity");
+  const referenceImages = document.getElementById("preset-create-reference-images");
+  const referenceImageNames = document.getElementById("preset-create-reference-image-names");
   const error = document.getElementById("preset-create-error");
   const cancel = document.getElementById("preset-create-cancel");
   const submit = document.getElementById("preset-create-submit");
@@ -175,7 +177,7 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
 
   function setSaving(value) {
     saving = value;
-    [name, prompt, channel, format, frameCount, frameDuration, complexity, cancel, submit].filter(Boolean).forEach((control) => { control.disabled = value; });
+    [name, prompt, channel, format, frameCount, frameDuration, complexity, referenceImages, cancel, submit].filter(Boolean).forEach((control) => { control.disabled = value; });
     if (channel) channel.inert = value;
     submit.textContent = value ? "正在保存…" : "确认添加";
     form.setAttribute("aria-busy", String(value));
@@ -185,6 +187,8 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
     if (saving || dialog.open) return;
     opener = document.activeElement;
     name.value = prompt.value = "";
+    if (referenceImages) referenceImages.value = "";
+    if (referenceImageNames) referenceImageNames.textContent = "未选择图片";
     if (channel) channel.innerHTML = presetChannelPicker(getChannels());
     if (format) format.value = "auto";
     if (frameCount) frameCount.value = "9";
@@ -203,8 +207,17 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
     if (saving) return;
     error.hidden = true;
     let preset;
+    let files = [];
     try {
       preset = validateNewPreset(name.value, prompt.value, getPresets());
+      files = [...(referenceImages?.files || [])];
+      const oversized = files.find((file) => file.size > 10 * 1024 * 1024);
+      if (oversized) {
+        error.textContent = `${oversized.name} 超过 10 MB。`;
+        error.hidden = false;
+        referenceImages?.focus();
+        return;
+      }
       if (channel) {
         preset.channel_ids = selectedPresetChannels(channel);
         preset.channel_id = preset.channel_ids[0] || "";
@@ -225,6 +238,13 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
       if (!response?.success) throw new Error(response?.message || "预设保存失败，请重试。");
       await onCreated(response.preset || { ...preset, source: "custom" });
       dialog.close();
+      if (files.length && typeof uploadReferences === "function") {
+        try {
+          await uploadReferences(files, preset.name);
+        } catch (failed) {
+          onReferenceUploadError?.(`预设已保存，但参考图上传失败：${failed.message || "请从预设列表重新上传。"}`, true);
+        }
+      }
     } catch (failed) {
       error.textContent = failed.message || "预设保存失败，请重试。";
       error.hidden = false;
@@ -238,6 +258,11 @@ export function createPresetDialog({ getPresets, getChannels = () => [], createP
     if (!saving && event.target.closest?.("[data-preset-channel-move]")) handlePresetChannelPickerEvent(event, getChannels());
   });
   format?.addEventListener("change", () => { if (animation) animation.hidden = format.value !== "gif"; });
+  referenceImages?.addEventListener("change", () => {
+    if (!referenceImageNames) return;
+    const files = [...referenceImages.files];
+    referenceImageNames.textContent = files.length ? files.map((file) => file.name).join("、") : "未选择图片";
+  });
   dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
   dialog.addEventListener("close", () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); });
   return { open };

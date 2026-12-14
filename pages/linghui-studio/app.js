@@ -1,5 +1,5 @@
 import { createImageViewer } from "./image-viewer.js?v=3.14.0";
-import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.1";
+import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.7";
 
 const bridge = window.AstrBotPluginPage || {
   ready: async () => ({}),
@@ -44,6 +44,7 @@ const state = {
   presetKeyword: "",
   presetSource: "all",
   presetSort: "grouped",
+  activePresetReferences: "",
 };
 
 const THEME_STORAGE_KEY = "linghui-studio-theme";
@@ -96,6 +97,8 @@ const presetDialog = createPresetDialog({
   getPresets: () => { syncPresetDrafts(); return state.config?.presets || []; },
   getChannels: () => state.config?.channels || [],
   createPreset: (preset) => bridge.apiPost("preset_create", preset),
+  uploadReferences,
+  onReferenceUploadError: (message, isError) => showToast(message, isError),
   onCreated: (preset) => {
     syncPresetDrafts();
     state.config.presets.push(preset);
@@ -103,7 +106,6 @@ const presetDialog = createPresetDialog({
     state.presetSource = "all";
     byId("preset-filter").value = "";
     renderPresets();
-    renderReferenceSelector();
     byId("metric-presets").textContent = String(state.config.presets.length);
     showToast(`预设“${preset.name}”已保存`);
   },
@@ -553,6 +555,7 @@ function renderPresets() {
     counts[source] += 1;
     const badge = PRESET_SOURCE_BADGES[source];
     const selectedChannels = presetChannelIds(preset);
+    const referenceCount = presetReferenceImages(preset.name).length;
     const haystack = `${preset.name || ""}\n${preset.prompt || ""}`.toLowerCase();
     const hidden = (wanted !== "all" && source !== wanted) || (keyword && !haystack.includes(keyword));
     if (!hidden) visible += 1;
@@ -562,7 +565,7 @@ function renderPresets() {
       <input data-preset="name" value="${escapeHtml(preset.name)}" placeholder="预设名" aria-label="预设名称" />
       <div class="preset-request-fields"><div class="preset-inline-field"><span>渠道</span>${presetChannelPicker(state.config?.channels || [], selectedChannels)}</div>${presetGenerationFields(preset)}</div>
       <textarea data-preset="prompt" rows="3" placeholder="提示词">${escapeHtml(preset.prompt)}</textarea>
-      <button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">×</button>
+      <div class="preset-row-actions"><button class="quiet-action preset-reference-action" type="button" data-preset-reference-open="${escapeHtml(preset.name)}">参考图${referenceCount ? ` · ${referenceCount}` : ""}</button><button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">×</button></div>
     </div>`;
   }).join("");
   byId("preset-list").innerHTML = markup || '<p class="empty">尚未配置预设。</p>';
@@ -1691,9 +1694,8 @@ function hydrateFields() {
   renderChannels();
   renderPersonaChannels(settings.persona_channel_ids || []);
   renderPresets();
-  renderReferenceSelector();
   renderPersonaImages();
-  renderReferenceImages();
+  renderPresetReferenceManager();
   state.routeHealth = config.route_health || { channels: [] };
   state.studio = config.studio || { slots: [], order: [] };
   renderRouteHealth();
@@ -1715,14 +1717,6 @@ function updatePersonaChannelPicker(event) {
   if (handlePresetChannelPickerEvent(event, personaChannelCandidates(readChannels()))) setSaveState("自拍渠道有未保存修改");
 }
 
-function renderReferenceSelector() {
-  const selected = byId("reference-preset")?.value || "";
-  const names = new Set((state.config?.presets || []).map((item) => item.name));
-  (state.config?.references?.items || []).forEach((item) => names.add(item.preset));
-  const options = [...names].filter((name) => name && name !== "_persona_").map((name) => `<option value="${escapeHtml(name)}" ${name === selected ? "selected" : ""}>${escapeHtml(name)}</option>`);
-  byId("reference-preset").innerHTML = options.join("") || '<option value="">请先添加一个预设</option>';
-}
-
 function imageTiles(images, preset) {
   if (!images?.length) return '<p class="empty">暂无参考图。</p>';
   return images.map((url, index) => {
@@ -1740,10 +1734,31 @@ function renderPersonaImages() {
   byId("persona-images").innerHTML = imageTiles(state.config?.persona?.reference_images || [], "_persona_");
 }
 
-function renderReferenceImages() {
-  const preset = byId("reference-preset")?.value || "";
-  const item = (state.config?.references?.items || []).find((entry) => entry.preset === preset);
-  byId("reference-images").innerHTML = imageTiles(item?.images || [], preset);
+function presetReferenceImages(preset) {
+  return (state.config?.references?.items || []).find((entry) => entry.preset === preset)?.images || [];
+}
+
+function renderPresetReferenceManager() {
+  const preset = state.activePresetReferences;
+  if (!preset) return;
+  const images = presetReferenceImages(preset);
+  byId("preset-reference-title").textContent = `${preset} · 参考图`;
+  byId("preset-reference-help").textContent = images.length
+    ? `已绑定 ${images.length} 张。调用预设时会先发送这些图，再发送本次附带的图片。`
+    : "还没有绑定参考图。调用预设时，绑定图会排在本次附带的图片之前。";
+  byId("preset-reference-clear").dataset.clearRef = preset;
+  byId("preset-reference-images").innerHTML = imageTiles(images, preset);
+}
+
+function openPresetReferenceManager(preset) {
+  if (!(state.config?.presets || []).some((entry) => entry.name === preset)) {
+    showToast("预设已不存在，请刷新页面后重试。", true);
+    return;
+  }
+  state.activePresetReferences = preset;
+  byId("preset-reference-upload").value = "";
+  renderPresetReferenceManager();
+  byId("preset-reference-dialog").showModal();
 }
 
 function buildPayload() {
@@ -2260,6 +2275,11 @@ document.addEventListener("click", async (event) => {
       presetDialog.open();
       return;
     }
+    const managePresetReferences = event.target.closest("[data-preset-reference-open]");
+    if (managePresetReferences) {
+      openPresetReferenceManager(managePresetReferences.dataset.presetReferenceOpen);
+      return;
+    }
     const movePresetChannel = event.target.closest("[data-preset-channel-move]");
     if (movePresetChannel && movePresetChannel.closest("#preset-list")) {
       const row = movePresetChannel.closest(".preset-row");
@@ -2277,7 +2297,6 @@ document.addEventListener("click", async (event) => {
     if (deleteButton) { await deleteReference(deleteButton.dataset.deleteReference, deleteButton.dataset.index); return; }
     const clearButton = event.target.closest("[data-clear-ref]");
     if (clearButton) { await clearReference(clearButton.dataset.clearRef); return; }
-    if (event.target.closest("#reference-clear")) { await clearReference(value("reference-preset")); return; }
     const referenceViewerButton = event.target.closest("[data-reference-view]");
     if (referenceViewerButton) {
       const preset = referenceViewerButton.dataset.referenceView;
@@ -2420,7 +2439,8 @@ byId("preset-sort").addEventListener("change", (event) => {
 });
 byId("persona-channel-picker").addEventListener("change", updatePersonaChannelPicker);
 byId("persona-channel-picker").addEventListener("click", updatePersonaChannelPicker);
-byId("reference-preset").addEventListener("change", renderReferenceImages);
+byId("preset-reference-dialog").addEventListener("close", () => { state.activePresetReferences = ""; });
+byId("preset-reference-close").addEventListener("click", () => byId("preset-reference-dialog").close());
 byId("theme-select").addEventListener("change", (event) => { void changeTheme(event.target.value); });
 byId("history-group-filter").addEventListener("change", async (event) => {
   try {
@@ -2471,8 +2491,8 @@ document.addEventListener("change", async (event) => {
 byId("persona-upload").addEventListener("change", async (event) => {
   try { await uploadReferences(event.target.files, "_persona_"); event.target.value = ""; } catch (error) { showToast(error.message || "上传失败", true); }
 });
-byId("reference-upload").addEventListener("change", async (event) => {
-  try { await uploadReferences(event.target.files, value("reference-preset")); event.target.value = ""; } catch (error) { showToast(error.message || "上传失败", true); }
+byId("preset-reference-upload").addEventListener("change", async (event) => {
+  try { await uploadReferences(event.target.files, state.activePresetReferences); event.target.value = ""; } catch (error) { showToast(error.message || "上传失败", true); }
 });
 
 setTheme(storedTheme(), false);

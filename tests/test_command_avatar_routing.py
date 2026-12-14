@@ -27,9 +27,13 @@ def command_harness():
     utils = _load_module("utils")
     policy = _load_module("channel_policy")
     namespace = {"AstrMessageEvent": Any, "Optional": Optional, "List": List, "Tuple": Tuple,
-        "re": re, "Plain": Plain, "norm_id": str, "extract_channel_option": policy.extract_channel_option}
+        "re": re, "Plain": Plain, "norm_id": str, "extract_channel_option": policy.extract_channel_option,
+        "logger": Mock()}
     for name in ("normalize_wake_prefixes", "pick_display_wake_prefix", "strip_command_marker", "is_custom_drawing_command"):
         namespace[name] = getattr(utils, name)
+    namespace["extract_image_urls_from_text"] = utils.extract_image_urls_from_text
+    namespace["append_final_instruction"] = utils.append_final_instruction
+    namespace["append_negative_prompt"] = utils.append_negative_prompt
     module = ast.Module(body=[ast.ClassDef(name="Harness", bases=[], keywords=[], body=methods, decorator_list=[])], type_ignores=[])
     exec(compile(ast.fix_missing_locations(module), str(ROOT / "main.py"), "exec"), namespace)
     return namespace["Harness"]
@@ -47,6 +51,12 @@ class CommandAvatarRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.plugin._COMMAND_ROUTES = []
         self.plugin.img_mgr = load_image_manager()({})
         self.plugin._is_message_processed = lambda key: False
+        self.plugin._append_preset_safety_suffix = lambda prompt, preset_name: prompt
+        self.plugin._get_bot_id = lambda event: "9000"
+        self.plugin._looks_like_context_image_reference = lambda prompt: False
+        self.plugin._update_command_image_cooldown = Mock()
+        self.plugin._send_task_notice = AsyncMock()
+        self.plugin._log_prompt_preview = Mock()
         self.plugin._check_command_image_cooldown = lambda uid, gid: (False, 0)
         self.plugin._check_quota = AsyncMock(return_value={"allowed": True})
         self.plugin._charge_quota = AsyncMock()
@@ -89,6 +99,47 @@ class CommandAvatarRoutingTest(unittest.IsolatedAsyncioTestCase):
             async for _ in self.plugin.on_figurine_request(event):
                 pass
         self.plugin.img_mgr.get_avatar.assert_awaited_once_with("9000")
+
+    async def test_direct_preset_prepends_bound_reference_before_user_image(self):
+        class ReachedGeneration(Exception):
+            pass
+
+        self.plugin.data_mgr = types.SimpleNamespace(get_prompt=lambda name: "preset prompt")
+        self.plugin._load_preset_ref_images = AsyncMock(return_value=[b"preset-reference"])
+        self.plugin._remember_session_image_context = AsyncMock()
+        self.plugin._log_prompt_preview = Mock()
+        self.plugin._begin_generation_task = AsyncMock(side_effect=ReachedGeneration)
+        self.plugin.img_mgr.extract_plain_text_without_mentions = Mock(return_value="#大头画2")
+        self.plugin.img_mgr.extract_images_from_event = AsyncMock(return_value=[b"user-image"])
+        event = self.event("#大头画2", [Plain(text="#大头画2")])
+
+        with self.assertRaises(ReachedGeneration):
+            async for _ in self.plugin.on_figurine_request(event):
+                pass
+
+        self.plugin._load_preset_ref_images.assert_awaited_once_with("大头画2")
+        self.assertEqual(self.plugin._begin_generation_task.await_args.kwargs["images"],
+                         [b"preset-reference", b"user-image"])
+
+    async def test_direct_preset_reference_alone_counts_as_generation_input(self):
+        class ReachedGeneration(Exception):
+            pass
+
+        self.plugin.data_mgr = types.SimpleNamespace(get_prompt=lambda name: "preset prompt")
+        self.plugin._load_preset_ref_images = AsyncMock(return_value=[b"preset-reference"])
+        self.plugin._remember_session_image_context = AsyncMock()
+        self.plugin._log_prompt_preview = Mock()
+        self.plugin._begin_generation_task = AsyncMock(side_effect=ReachedGeneration)
+        self.plugin.img_mgr.extract_plain_text_without_mentions = Mock(return_value="#大头画2")
+        self.plugin.img_mgr.extract_images_from_event = AsyncMock(return_value=[])
+        event = self.event("#大头画2", [Plain(text="#大头画2")])
+
+        with self.assertRaises(ReachedGeneration):
+            async for _ in self.plugin.on_figurine_request(event):
+                pass
+
+        self.plugin._load_preset_ref_images.assert_awaited_once_with("大头画2")
+        self.assertEqual(self.plugin._begin_generation_task.await_args.kwargs["images"], [b"preset-reference"])
 
     async def test_session_prefix_and_namespace_are_used_by_drawing_entry(self):
         self.plugin.conf["command_namespace"] = "绘图"

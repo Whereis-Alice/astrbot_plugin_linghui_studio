@@ -1,3 +1,9 @@
+## v3.19.7
+
+- Fix direct `#<preset>` generation skipping its bound reference images; preset images are now sent before images attached to the request, and a preset reference alone is enough to start generation.
+- Add preset reference image upload directly to the add preset dialog and move existing reference management from the persona page into each preset row; the prompt and GIF settings remain in the same preset editor.
+- Show the reference count and first/second image order beside each preset, and keep the global preset reference switch on the preset page.
+
 ## v3.19.6
 
 - Rebuilt native settings as real AstrBot 4.30 object groups; each category has its own fold, with all categories starting closed.

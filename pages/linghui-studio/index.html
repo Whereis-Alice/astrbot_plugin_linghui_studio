@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>灵绘工坊</title>
     <link rel="icon" type="image/svg+xml" href="./assets/linghui-logo.svg" />
-    <link rel="stylesheet" href="./style.css?v=3.19.1" />
+    <link rel="stylesheet" href="./style.css?v=3.19.7" />
   </head>
   <body>
     <main class="shell">
@@ -250,6 +250,7 @@
           <div class="two-columns wide-first">
             <section class="section-block">
               <div class="section-heading"><div><h2>提示词预设</h2><p>默认使用 #&lt;预设名&gt; [追加要求] 调用；命名空间模式请在前面加上配置的命名空间。预设名不能包含冒号。聊天里发 <code>#预设列表</code> 可看图鉴，<code>#预设查看 名称</code> 看完整提示词。</p><p class="field-hint">制作动图：选一个已支持 GIF 的渠道，再将预设输出设为“GIF 动图”。只影响该预设，无需新增渠道。</p></div><button id="add-preset" class="quiet-action">添加预设</button></div>
+              <label class="toggle-field preset-reference-setting"><input id="enable-preset-refs" type="checkbox" /><span class="toggle-copy"><span>启用预设参考图</span><small class="field-hint">开启后，预设会自动附带所绑定的图片；预设图排在本次附图前。每个预设右侧的“参考图”按钮用于上传、查看和删除。</small></span></label>
               <div class="preset-toolbar">
                 <input id="preset-filter" type="search" placeholder="搜索预设名或提示词" autocomplete="off" aria-label="搜索预设" />
                 <div class="preset-source-filter" role="group" aria-label="按来源筛选预设">
@@ -313,13 +314,6 @@
               <div class="asset-toolbar"><label class="upload-action">上传人设图<input id="persona-upload" type="file" accept="image/*" multiple /></label><button class="quiet-action" type="button" data-clear-ref="_persona_">清空人设图</button></div>
               <p class="field-hint">点击参考图或“查看”可放大、缩放；“下载”保留上传的原始文件。</p>
               <div id="persona-images" class="image-grid"></div>
-            </section>
-            <section class="section-block">
-              <div class="section-heading"><div><h2>预设参考图</h2><p>预设命中时会把对应参考图加入请求。可直接在这里上传和删除。</p></div></div>
-              <label class="toggle-field"><input id="enable-preset-refs" type="checkbox" /><span class="toggle-copy"><span>启用预设参考图</span><small class="field-hint">开启后，调用预设会自动附带该预设在“人设与参考图”中保存的图片。</small></span></label>
-              <label class="field"><span>预设</span><select id="reference-preset"></select></label>
-              <div class="asset-toolbar"><label class="upload-action">上传参考图<input id="reference-upload" type="file" accept="image/*" multiple /></label><button id="reference-clear" class="quiet-action">清空当前预设图</button></div>
-              <div id="reference-images" class="image-grid"></div>
             </section>
           </div>
           <section class="section-block persona-state-panel">
@@ -394,6 +388,7 @@
         <div><h2 id="preset-create-title">添加预设</h2><p id="preset-create-help" class="field-hint">填写后点“确认添加”即可保存。</p></div>
         <label class="field"><span>预设名称</span><input id="preset-create-name" placeholder="例如：雨夜街景" maxlength="48" autocomplete="off" /><small class="field-hint">最多 48 个字符，不能包含冒号或换行，也不能与已有预设重名。</small></label>
         <label class="field"><span>提示词</span><textarea id="preset-create-prompt" rows="8" maxlength="12000" placeholder="描述画面、风格、构图和需要保留的要求"></textarea></label>
+        <div class="field full"><span>预设参考图（可选）</span><label class="upload-action preset-create-reference-upload">选择图片<input id="preset-create-reference-images" type="file" accept="image/*" multiple /></label><small id="preset-create-reference-image-names" class="field-hint">未选择图片。绑定后调用预设会先发送这些图，再发送本次附带的图片。</small></div>
         <div class="preset-create-route">
           <div class="field"><span>渠道（可多选）</span><div id="preset-create-channel"></div><small class="field-hint">勾选后可调整主用、备用顺序，只在所选渠道间回退。</small></div>
           <label class="field"><span>输出格式</span><select id="preset-create-output-format"><option value="auto">跟随渠道</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="gif">GIF 动图</option></select><small class="field-hint">GIF 可直接使用已有的兼容渠道，只影响这个预设。</small></label>
@@ -407,6 +402,14 @@
         <p id="preset-create-error" class="preset-create-error" role="alert" hidden></p>
         <div class="confirm-actions"><button id="preset-create-cancel" class="quiet-action" type="button">取消</button><button id="preset-create-submit" class="primary-action" type="submit">确认添加</button></div>
       </form>
+    </dialog>
+    <dialog id="preset-reference-dialog" class="preset-create-dialog preset-reference-dialog" aria-labelledby="preset-reference-title" aria-describedby="preset-reference-help">
+      <section class="preset-create-panel">
+        <div><h2 id="preset-reference-title">预设参考图</h2><p id="preset-reference-help" class="field-hint"></p></div>
+        <div class="asset-toolbar"><label class="upload-action">添加参考图<input id="preset-reference-upload" type="file" accept="image/*" multiple /></label><button id="preset-reference-clear" class="quiet-action" type="button">清空全部</button></div>
+        <div id="preset-reference-images" class="image-grid"></div>
+        <div class="confirm-actions"><button id="preset-reference-close" class="quiet-action" type="button">关闭</button></div>
+      </section>
     </dialog>
     <dialog id="action-confirm" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
       <section class="confirm-panel">
@@ -441,6 +444,6 @@
       </footer>
     </dialog>
     <div id="toast" class="toast" role="status"></div>
-    <script type="module" src="./app.js?v=3.19.1"></script>
+    <script type="module" src="./app.js?v=3.19.7"></script>
   </body>
 </html>

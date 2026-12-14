@@ -53,7 +53,7 @@ test("draft channel and original preset identity survive prompt and name edits",
 });
 
 class Element {
-  events = {}; value = ""; disabled = false; hidden = false; isConnected = true; open = false;
+  events = {}; value = ""; files = []; disabled = false; hidden = false; isConnected = true; open = false;
   addEventListener(type, handler) { (this.events[type] ||= []).push(handler); }
   async emit(type, event = {}) { for (const handler of this.events[type] || []) await handler({ preventDefault() {}, ...event }); }
   setAttribute(key, value) { this[key] = value; }
@@ -63,7 +63,7 @@ class Element {
   querySelectorAll(selector) { return selector === "[data-preset-channel]:checked" ? (this.selectedChannels || []).map((value) => ({ value })) : []; }
 }
 
-function fixture(createPreset = async (preset) => ({ success: true, preset: { ...preset, source: "custom" } })) {
+function fixture(createPreset = async (preset) => ({ success: true, preset: { ...preset, source: "custom" } }), uploadReferences = async () => {}) {
   const nodes = new Map();
   const node = (name) => { if (!nodes.has(name)) nodes.set(name, new Element()); return nodes.get(name); };
   const previous = globalThis.document;
@@ -71,7 +71,7 @@ function fixture(createPreset = async (preset) => ({ success: true, preset: { ..
   globalThis.document = { getElementById: (id) => node(id.replace("preset-create-", "")), activeElement: opener };
   const presets = [{ name: "旧预设", prompt: "old" }];
   const calls = [];
-  const dialog = createPresetDialog({ getPresets: () => presets, createPreset: async (preset) => { calls.push(preset); return createPreset(preset); }, onCreated: (preset) => { presets.push(preset); } });
+  const dialog = createPresetDialog({ getPresets: () => presets, createPreset: async (preset) => { calls.push(preset); return createPreset(preset); }, uploadReferences, onCreated: (preset) => { presets.push(preset); } });
   return { dialog, node, presets, calls, opener, restore: () => { globalThis.document = previous; } };
 }
 
@@ -125,6 +125,23 @@ test("creating a GIF preset submits the selected existing channels in order and 
     f.node("frame-duration-ms").value = "170";
     await f.node("form").emit("submit");
     assert.deepEqual(f.calls, [{ name: "GIF 预设", prompt: "animate", channel_ids: ["miku", "orb"], channel_id: "miku", ...defaultImageOptions, image_output_format: "gif", image_frame_count: 12, image_frame_duration_ms: 170 }]);
+  } finally { f.restore(); }
+});
+
+test("new preset saves before uploading its optional reference images", async () => {
+  const order = [];
+  const f = fixture(async (preset) => { order.push("preset"); return { success: true, preset }; }, async (files, preset) => {
+    order.push("reference");
+    assert.deepEqual(files, [{ name: "base.png", size: 32 }]);
+    assert.equal(preset, "新预设");
+  });
+  try {
+    f.dialog.open();
+    f.node("name").value = "新预设"; f.node("prompt").value = "replace the character";
+    f.node("reference-images").files = [{ name: "base.png", size: 32 }];
+    await f.node("form").emit("submit");
+    assert.deepEqual(order, ["preset", "reference"]);
+    assert.equal(f.node("dialog").open, false);
   } finally { f.restore(); }
 });
 
