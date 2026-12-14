@@ -38,7 +38,7 @@ from .configuration_layout import flatten_grouped_config, flatten_schema
 
 
 PLUGIN_NAME = "astrbot_plugin_linghui_studio"
-PLUGIN_VERSION = "3.19.7"
+PLUGIN_VERSION = "3.19.8"
 DRAWING_CHANNEL_TEMPLATE_KEY = "drawing_channel"
 _CHANNEL_ID = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -814,6 +814,47 @@ class LinghuiDashboardApi:
         return result
 
     @staticmethod
+    def _prepare_preset_reference_renames(
+        incoming: Any,
+        previous_names: set[str],
+        reference_index: Dict[str, List[str]],
+    ) -> Dict[str, List[str]] | None:
+        """Move reference index entries by preset identity without losing swaps."""
+        if not isinstance(incoming, list):
+            return None
+        renames: Dict[str, str] = {}
+        targets: set[str] = set()
+        for row in incoming:
+            if not isinstance(row, dict):
+                continue
+            source = str(row.get("original_name", "") or "").strip()
+            target = str(row.get("name", "") or "").strip()
+            if not source or not target or source == target or source not in previous_names:
+                continue
+            if source in renames:
+                raise ValueError(f"原预设名称重复，无法安全搬移参考图：{source}")
+            renames[source] = target
+            targets.add(target)
+        if not renames:
+            return None
+
+        sources = set(renames)
+        collisions = sorted(target for target in targets if target in reference_index and target not in sources)
+        if collisions:
+            raise ValueError(
+                f"目标预设已绑定参考图，不能覆盖：{', '.join(collisions)}。"
+                "请先移除目标预设的参考图，再保存改名。"
+            )
+
+        moved = dict(reference_index)
+        for source in sources:
+            moved.pop(source, None)
+        for source, target in renames.items():
+            if source in reference_index:
+                moved[target] = list(reference_index[source])
+        return moved
+
+    @staticmethod
     def _prompt_list_map(entries: List[Any]) -> Dict[str, str]:
         """Read the same half/full-width separators accepted by DataManager."""
         prompts: Dict[str, str] = {}
@@ -906,6 +947,13 @@ class LinghuiDashboardApi:
                 if persona_selection_supplied or "channels" in payload:
                     checked_persona_channels = self._normalize_persona_channels(selected_persona, channels)
                 presets = self._normalize_presets(payload["presets"]) if "presets" in payload else None
+                preset_reference_index = None
+                if presets is not None:
+                    previous_preset_names = {row["name"] for row in self._preset_rows()}
+                    preset_reference_index = self._prepare_preset_reference_renames(
+                        payload["presets"], previous_preset_names,
+                        self.plugin.data_mgr.preset_ref_images,
+                    )
                 bindings = None
                 preset_keys = ("channels", "presets", "preset_channel_bindings", "preset_generation_options")
                 if any(key in payload for key in preset_keys):
@@ -1188,6 +1236,13 @@ class LinghuiDashboardApi:
                         for entry in normalized_presets
                     }
                     await self.plugin.data_mgr.replace_user_prompts(preset_map)
+                    if preset_reference_index is not None:
+                        await self.plugin.data_mgr._save_json(
+                            self.plugin.data_mgr.preset_ref_images_file,
+                            preset_reference_index,
+                            strict=True,
+                        )
+                        self.plugin.data_mgr.preset_ref_images = preset_reference_index
                     for removed_name in previous_names - set(preset_map):
                         await self.plugin.data_mgr.clear_preset_ref_images(removed_name)
                     changed_dynamic_keys.add("prompt_list")

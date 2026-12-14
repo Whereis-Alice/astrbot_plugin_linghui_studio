@@ -1,5 +1,5 @@
 import { createImageViewer } from "./image-viewer.js?v=3.14.0";
-import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.7";
+import { capturePresetDrafts, createPresetDialog, handlePresetChannelPickerEvent, normalizePresetGenerationOptions, presetChannelIds, presetChannelPicker, presetGenerationFields, selectedPresetChannels, sortedPresetEntries } from "./preset-editor.js?v=3.19.8";
 
 const bridge = window.AstrBotPluginPage || {
   ready: async () => ({}),
@@ -45,6 +45,7 @@ const state = {
   presetSource: "all",
   presetSort: "grouped",
   activePresetReferences: "",
+  presetReferenceBusy: false,
 };
 
 const THEME_STORAGE_KEY = "linghui-studio-theme";
@@ -555,7 +556,8 @@ function renderPresets() {
     counts[source] += 1;
     const badge = PRESET_SOURCE_BADGES[source];
     const selectedChannels = presetChannelIds(preset);
-    const referenceCount = presetReferenceImages(preset.name).length;
+    const referenceKey = preset.original_name || preset.name;
+    const referenceCount = presetReferenceImages(referenceKey).length;
     const haystack = `${preset.name || ""}\n${preset.prompt || ""}`.toLowerCase();
     const hidden = (wanted !== "all" && source !== wanted) || (keyword && !haystack.includes(keyword));
     if (!hidden) visible += 1;
@@ -565,7 +567,7 @@ function renderPresets() {
       <input data-preset="name" value="${escapeHtml(preset.name)}" placeholder="预设名" aria-label="预设名称" />
       <div class="preset-request-fields"><div class="preset-inline-field"><span>渠道</span>${presetChannelPicker(state.config?.channels || [], selectedChannels)}</div>${presetGenerationFields(preset)}</div>
       <textarea data-preset="prompt" rows="3" placeholder="提示词">${escapeHtml(preset.prompt)}</textarea>
-      <div class="preset-row-actions"><button class="quiet-action preset-reference-action" type="button" data-preset-reference-open="${escapeHtml(preset.name)}">参考图${referenceCount ? ` · ${referenceCount}` : ""}</button><button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">×</button></div>
+      <div class="preset-row-actions"><button class="quiet-action preset-reference-action" type="button" data-preset-reference-open="${escapeHtml(referenceKey)}">参考图${referenceCount ? ` · ${referenceCount}` : ""}</button><button class="remove-button" type="button" data-remove-preset="${index}" title="删除预设" aria-label="删除预设">×</button></div>
     </div>`;
   }).join("");
   byId("preset-list").innerHTML = markup || '<p class="empty">尚未配置预设。</p>';
@@ -1748,11 +1750,25 @@ function renderPresetReferenceManager() {
     : "还没有绑定参考图。调用预设时，绑定图会排在本次附带的图片之前。";
   byId("preset-reference-clear").dataset.clearRef = preset;
   byId("preset-reference-images").innerHTML = imageTiles(images, preset);
+  setPresetReferenceBusy(state.presetReferenceBusy);
+}
+
+function setPresetReferenceBusy(busy) {
+  state.presetReferenceBusy = Boolean(busy);
+  const dialog = byId("preset-reference-dialog");
+  if (!dialog) return;
+  dialog.dataset.busy = String(state.presetReferenceBusy);
+  dialog.querySelectorAll("button, input").forEach((control) => { control.disabled = state.presetReferenceBusy; });
 }
 
 function openPresetReferenceManager(preset) {
-  if (!(state.config?.presets || []).some((entry) => entry.name === preset)) {
+  const entry = (state.config?.presets || []).find((item) => (item.original_name || item.name) === preset);
+  if (!entry) {
     showToast("预设已不存在，请刷新页面后重试。", true);
+    return;
+  }
+  if (String(entry.name || "").trim() !== preset) {
+    showToast("请先保存预设名称，再管理它的参考图。", true);
     return;
   }
   state.activePresetReferences = preset;
@@ -2119,13 +2135,24 @@ function readFile(file) {
 
 async function uploadReferences(files, preset) {
   if (!preset) { showToast("请先选择预设", true); return; }
-  for (const file of [...files]) {
-    const dataUrl = await readFile(file);
-    const response = await bridge.apiPost("reference", { action: "upload", preset, data_url: dataUrl });
-    if (!response?.success) throw new Error(response?.message || "上传失败");
+  const selected = [...files];
+  if (!selected.length) return;
+  let uploaded = 0;
+  try {
+    for (const file of selected) {
+      const dataUrl = await readFile(file);
+      const response = await bridge.apiPost("reference", { action: "upload", preset, data_url: dataUrl });
+      if (!response?.success) throw new Error(response?.message || "上传失败");
+      uploaded += 1;
+    }
+  } catch (error) {
+    if (uploaded) await refreshReferenceData();
+    throw new Error(uploaded
+      ? `已上传 ${uploaded} 张；后续图片失败：${error.message || "请重试。"}`
+      : (error.message || "上传失败"));
   }
   showToast("参考图已上传");
-  await loadConfig();
+  await refreshReferenceData();
 }
 
 async function deleteReference(preset, index) {
@@ -2134,10 +2161,14 @@ async function deleteReference(preset, index) {
     message: "确认删除这张参考图吗？删除后无法恢复。",
     confirmLabel: "删除图片",
   })) return;
-  const response = await bridge.apiPost("reference", { action: "delete", preset, index: Number(index) });
-  if (!response?.success) throw new Error(response?.message || "删除失败");
-  showToast("参考图已删除");
-  await loadConfig();
+  const lockDialog = byId("preset-reference-dialog").open && state.activePresetReferences === preset;
+  if (lockDialog) setPresetReferenceBusy(true);
+  try {
+    const response = await bridge.apiPost("reference", { action: "delete", preset, index: Number(index) });
+    if (!response?.success) throw new Error(response?.message || "删除失败");
+    showToast("参考图已删除");
+    await refreshReferenceData();
+  } finally { if (lockDialog) setPresetReferenceBusy(false); }
 }
 
 async function clearReference(preset) {
@@ -2146,10 +2177,30 @@ async function clearReference(preset) {
     message: "确认清空该集合中的全部参考图吗？删除后无法恢复。",
     confirmLabel: "清空全部",
   })) return;
-  const response = await bridge.apiPost("reference", { action: "clear", preset });
-  if (!response?.success) throw new Error(response?.message || "清空失败");
-  showToast(response.message || "参考图已清空");
-  await loadConfig();
+  const lockDialog = byId("preset-reference-dialog").open && state.activePresetReferences === preset;
+  if (lockDialog) setPresetReferenceBusy(true);
+  try {
+    const response = await bridge.apiPost("reference", { action: "clear", preset });
+    if (!response?.success) throw new Error(response?.message || "清空失败");
+    showToast(response.message || "参考图已清空");
+    await refreshReferenceData();
+  } finally { if (lockDialog) setPresetReferenceBusy(false); }
+}
+
+async function refreshReferenceData() {
+  const response = await bridge.apiGet("get_config");
+  if (!response?.success) throw new Error(response?.message || "参考图已更新，但页面刷新失败。");
+  if (!state.config) return;
+  state.config.references = response.references || { items: [], stats: {} };
+  state.config.persona = {
+    ...(state.config.persona || {}),
+    reference_images: response.persona?.reference_images || [],
+  };
+  byId("metric-references").textContent = String(state.config.references.stats?.total_images || 0);
+  syncPresetDrafts();
+  renderPresets();
+  renderPersonaImages();
+  renderPresetReferenceManager();
 }
 
 function switchTab(tab) {
@@ -2492,7 +2543,14 @@ byId("persona-upload").addEventListener("change", async (event) => {
   try { await uploadReferences(event.target.files, "_persona_"); event.target.value = ""; } catch (error) { showToast(error.message || "上传失败", true); }
 });
 byId("preset-reference-upload").addEventListener("change", async (event) => {
-  try { await uploadReferences(event.target.files, state.activePresetReferences); event.target.value = ""; } catch (error) { showToast(error.message || "上传失败", true); }
+  if (state.presetReferenceBusy) return;
+  setPresetReferenceBusy(true);
+  try { await uploadReferences(event.target.files, state.activePresetReferences); event.target.value = ""; }
+  catch (error) { showToast(error.message || "上传失败", true); }
+  finally { setPresetReferenceBusy(false); }
+});
+byId("preset-reference-dialog").addEventListener("cancel", (event) => {
+  if (state.presetReferenceBusy) event.preventDefault();
 });
 
 setTheme(storedTheme(), false);

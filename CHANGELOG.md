@@ -1,3 +1,9 @@
+## v3.19.8
+
+- Keep preset references attached when a preset is renamed, including simultaneous name swaps; reject renames that would overwrite another preset's saved references.
+- Refresh only reference image data after upload/delete/clear so unsaved preset, channel, and settings edits stay in the form; partial multi-image uploads report the saved count and refresh the thumbnails.
+- Lock reference management while uploads, deletes, or clears are in progress, and require saving a preset rename before managing its images.
+
 ## v3.19.7
 
 - Fix direct `#<preset>` generation skipping its bound reference images; preset images are now sent before images attached to the request, and a preset reference alone is enough to start generation.

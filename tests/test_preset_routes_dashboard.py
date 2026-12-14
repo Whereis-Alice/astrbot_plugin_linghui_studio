@@ -1,6 +1,7 @@
 """Preset route persistence and GIF settings across Dashboard API surfaces."""
 
 import copy
+import json
 import pathlib
 import tempfile
 import types
@@ -60,6 +61,41 @@ class PresetRoutesDashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response["success"])
         self.assertNotIn("preset_channel_bindings", self.conf)
         self.assertEqual(self.conf["preset_generation_options"], [])
+
+    async def test_renaming_preset_keeps_bound_reference_and_persists_index(self):
+        self.manager.preset_ref_images = {"动画": ["animation.png"], "静态": ["static.png"]}
+        await self.manager._save_json(self.manager.preset_ref_images_file, self.manager.preset_ref_images)
+        response = await self.save({"presets": [
+            {"name": "改名动画", "original_name": "动画", "prompt": "loop"},
+            {"name": "静态", "original_name": "静态", "prompt": "still"},
+        ]})
+        self.assertTrue(response["success"])
+        self.assertEqual(self.manager.preset_ref_images,
+                         {"静态": ["static.png"], "改名动画": ["animation.png"]})
+        stored = json.loads(self.manager.preset_ref_images_file.read_text(encoding="utf-8"))
+        self.assertEqual(stored, self.manager.preset_ref_images)
+
+    async def test_swapping_preset_names_moves_reference_images_from_original_snapshot(self):
+        self.manager.preset_ref_images = {"动画": ["animation.png"], "静态": ["static.png"]}
+        response = await self.save({"presets": [
+            {"name": "静态", "original_name": "动画", "prompt": "loop"},
+            {"name": "动画", "original_name": "静态", "prompt": "still"},
+        ]})
+        self.assertTrue(response["success"])
+        self.assertEqual(self.manager.preset_ref_images,
+                         {"静态": ["animation.png"], "动画": ["static.png"]})
+
+    async def test_renaming_into_another_bound_preset_is_rejected_without_changes(self):
+        self.manager.preset_ref_images = {"动画": ["animation.png"], "静态": ["static.png"]}
+        before_config = copy.deepcopy(self.conf)
+        before_refs = copy.deepcopy(self.manager.preset_ref_images)
+        response, status = await self.save({"presets": [
+            {"name": "静态", "original_name": "动画", "prompt": "loop"},
+        ]})
+        self.assertEqual(status, 400)
+        self.assertIn("目标预设已绑定参考图", response["message"])
+        self.assertEqual(self.conf, before_config)
+        self.assertEqual(self.manager.preset_ref_images, before_refs)
 
     async def test_renaming_channel_updates_binding(self):
         self.bind()
