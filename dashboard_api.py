@@ -38,7 +38,7 @@ from .configuration_layout import flatten_grouped_config, flatten_schema
 
 
 PLUGIN_NAME = "astrbot_plugin_linghui_studio"
-PLUGIN_VERSION = "3.19.9"
+PLUGIN_VERSION = "3.20.0"
 DRAWING_CHANNEL_TEMPLATE_KEY = "drawing_channel"
 _CHANNEL_ID = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -906,6 +906,374 @@ class LinghuiDashboardApi:
                 raise ValueError(f"自拍渠道 {channel_id} 不允许参考图，请先更换或解除选择。")
         return selected
 
+    def _prepare_route_and_preset_updates(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Validate related channel, selfie, and preset route edits together before mutating live config."""
+        channels = (
+            self._normalize_channels(payload["channels"])
+            if "channels" in payload
+            else self.plugin.conf.get("drawing_channels", []) or []
+        )
+        channel_ids = {str(channel.get("id", "")) for channel in channels if isinstance(channel, dict)}
+        settings = payload.get("settings", {})
+        selected_persona = (
+            settings.get("persona_channel_ids", self.plugin.conf.get("persona_channel_ids", []))
+            if isinstance(settings, dict)
+            else self.plugin.conf.get("persona_channel_ids", [])
+        )
+        persona_selection_supplied = isinstance(settings, dict) and "persona_channel_ids" in settings
+        if "channels" in payload:
+            renames = {
+                str(row.get("original_id", "")): str(row.get("id", ""))
+                for row in payload["channels"]
+                if row.get("original_id")
+            }
+            payload = dict(payload)
+            if isinstance(selected_persona, list):
+                selected_persona = [
+                    renames.get(value, value) if isinstance(value, str) else value
+                    for value in selected_persona
+                ]
+            for key in ("active_drawing_channel", "reference_image_drawing_channel"):
+                selected = str(payload.get(key, self.plugin.conf.get(key, "")) or "").strip()
+                renamed = renames.get(selected, selected)
+                if key in payload or renamed != selected or (selected and selected not in channel_ids):
+                    payload[key] = renamed if key in payload or renamed in channel_ids else ""
+        for key in ("active_drawing_channel", "reference_image_drawing_channel"):
+            selected = str(payload.get(key, "") or "").strip()
+            if key in payload and selected and selected not in channel_ids:
+                raise ValueError("主渠道和带参考图渠道必须是已配置的渠道 ID。")
+        checked_persona_channels = None
+        if persona_selection_supplied or "channels" in payload:
+            checked_persona_channels = self._normalize_persona_channels(selected_persona, channels)
+        presets = self._normalize_presets(payload["presets"]) if "presets" in payload else None
+        preset_reference_index = None
+        if presets is not None:
+            previous_preset_names = {row["name"] for row in self._preset_rows()}
+            preset_reference_index = self._prepare_preset_reference_renames(
+                payload["presets"],
+                previous_preset_names,
+                self.plugin.data_mgr.preset_ref_images,
+            )
+        bindings = None
+        preset_keys = ("channels", "presets", "preset_channel_bindings", "preset_generation_options")
+        if any(key in payload for key in preset_keys):
+            bindings = self._prepare_preset_bindings(payload, channels, presets)
+        preset_options = None
+        if any(key in payload for key in ("presets", "preset_generation_options")):
+            preset_options = self._prepare_preset_generation_options(payload, presets)
+        prepared_preset_settings = None
+        if any(key in payload for key in preset_keys):
+            prepared_preset_settings = copy.deepcopy(dict(self.plugin.conf))
+            store_preset_settings(prepared_preset_settings, options=preset_options, bindings=bindings)
+            names = (
+                {entry.split(":", 1)[0] for entry in presets}
+                if presets is not None
+                else {row["name"] for row in self._preset_rows()}
+            )
+            prepared_preset_settings["preset_generation_options"] = [
+                row for row in prepared_preset_settings["preset_generation_options"] if row["preset"] in names
+            ]
+        return {
+            "payload": payload,
+            "channels": channels,
+            "checked_persona_channels": checked_persona_channels,
+            "persona_selection_supplied": persona_selection_supplied,
+            "presets": presets,
+            "preset_reference_index": preset_reference_index,
+            "prepared_preset_settings": prepared_preset_settings,
+        }
+
+    def _apply_runtime_and_channel_settings(
+        self, prepared: Dict[str, Any], changed_dynamic_keys: set[str]
+    ) -> None:
+        payload = prepared["payload"]
+        checked_persona_channels = prepared["checked_persona_channels"]
+        if checked_persona_channels is not None and (
+            prepared["persona_selection_supplied"]
+            or checked_persona_channels != self.plugin.conf.get("persona_channel_ids", [])
+        ):
+            self.plugin.conf["persona_channel_ids"] = checked_persona_channels
+            changed_dynamic_keys.add("persona_channel_ids")
+
+        settings = payload.get("settings", {})
+        if isinstance(settings, dict):
+            for key, minimum, maximum in (
+                ("qq_image_delivery_max_mb", 1, 20),
+                ("qq_image_delivery_max_edge", 512, 8192),
+                ("qq_image_delivery_jpeg_quality", 80, 100),
+                ("qq_image_send_concurrency", 1, 4),
+                ("command_cooldown_seconds", 0, 3600),
+                ("generation_cache_retention_days", 1, 365),
+                ("generation_cache_max_mb", 0, 102_400),
+                ("result_image_download_timeout", 5, 300),
+                ("result_image_download_retries", 0, 10),
+                ("download_retries", 0, 10),
+                ("preset_table_columns", 2, 10),
+            ):
+                if key in settings:
+                    self.plugin.conf[key] = self._as_int(settings[key], minimum, maximum)
+                    if key.startswith("qq_image_") or key in {
+                        "command_cooldown_seconds",
+                        "generation_cache_retention_days",
+                        "generation_cache_max_mb",
+                    }:
+                        changed_dynamic_keys.add(key)
+            if "qq_image_delivery_mode" in settings:
+                mode = str(settings["qq_image_delivery_mode"] or "auto")
+                if mode not in {"auto", "original"}:
+                    raise ValueError("QQ 图片发送方式必须为 auto 或 original。")
+                self.plugin.conf["qq_image_delivery_mode"] = mode
+                changed_dynamic_keys.add("qq_image_delivery_mode")
+            if "generation_cache_trim_ratio" in settings:
+                self.plugin.conf["generation_cache_trim_ratio"] = self._as_float(
+                    settings["generation_cache_trim_ratio"], 0.01, 0.90
+                )
+                changed_dynamic_keys.add("generation_cache_trim_ratio")
+            if "preset_table_quality" in settings:
+                quality = str(settings["preset_table_quality"] or "高清")
+                self.plugin.conf["preset_table_quality"] = quality if quality in {"标准", "高清", "超清"} else "高清"
+            if "generating_msg_template" in settings:
+                template = str(settings["generating_msg_template"] or "").strip()[:500]
+                self.plugin.conf["generating_msg_template"] = template or "🎨 收到请求，正在生成 [{preset}]..."
+            for key in ("show_model_info", "enable_preset_ref_images", "enable_persona_mode", "debug_mode"):
+                if key in settings:
+                    self.plugin.conf[key] = self._as_bool(settings[key])
+            if "requester_tag_mode" in settings:
+                self.plugin.conf["requester_tag_mode"] = normalize_tag_mode(settings["requester_tag_mode"])
+
+        if "channels" in payload:
+            self.plugin.conf["drawing_channels"] = prepared["channels"]
+            changed_dynamic_keys.add("drawing_channels")
+        prepared_preset_settings = prepared["prepared_preset_settings"]
+        if prepared_preset_settings is not None:
+            self.plugin.conf["preset_generation_options"] = prepared_preset_settings["preset_generation_options"]
+            self.plugin.conf["preset_config_version"] = prepared_preset_settings["preset_config_version"]
+            self.plugin.conf.pop("preset_channel_bindings", None)
+            changed_dynamic_keys.update(("preset_generation_options", "preset_channel_bindings", "preset_config_version"))
+        for key, label in (
+            ("active_drawing_channel", "当前主渠道必须是已配置的渠道 ID。"),
+            ("reference_image_drawing_channel", "带参考图优先渠道必须是已配置的渠道 ID。"),
+        ):
+            if key in payload:
+                selected_channel = str(payload[key] or "").strip()
+                channel_ids = {
+                    str(item.get("id", ""))
+                    for item in self.plugin.conf.get("drawing_channels", []) or []
+                    if isinstance(item, dict)
+                }
+                if selected_channel and selected_channel not in channel_ids:
+                    raise ValueError(label)
+                self.plugin.conf[key] = selected_channel
+                changed_dynamic_keys.add(key)
+
+    def _apply_route_and_access_settings(
+        self, payload: Dict[str, Any], changed_dynamic_keys: set[str]
+    ) -> None:
+        route_policy = payload.get("route_policy", {})
+        if isinstance(route_policy, dict):
+            for source, target, minimum, maximum in (
+                ("failure_threshold", "channel_failure_threshold", 1, 20),
+                ("cooldown_seconds", "channel_cooldown_seconds", 5, 3600),
+                ("key_retry_count", "channel_key_retry_count", 0, 20),
+            ):
+                if source in route_policy:
+                    self.plugin.conf[target] = self._as_int(route_policy[source], minimum, maximum)
+                    changed_dynamic_keys.add(target)
+            if "fallback_on_safety_error" in route_policy:
+                self.plugin.conf["fallback_on_safety_error"] = self._as_bool(
+                    route_policy["fallback_on_safety_error"]
+                )
+                changed_dynamic_keys.add("fallback_on_safety_error")
+            for key in ("enable_session_model_override", "enable_session_channel_override"):
+                if key in route_policy:
+                    self.plugin.conf[key] = self._as_bool(route_policy[key])
+                    changed_dynamic_keys.add(key)
+            if "session_override_ttl_minutes" in route_policy:
+                ttl_minutes = self._as_int(route_policy["session_override_ttl_minutes"], 0, 43_200)
+                self.plugin.conf["session_override_ttl_minutes"] = ttl_minutes
+                changed_dynamic_keys.add("session_override_ttl_minutes")
+                store = getattr(self.plugin, "session_overrides", None)
+                if store is not None and callable(getattr(store, "set_ttl_minutes", None)):
+                    store.set_ttl_minutes(ttl_minutes)
+
+        commands = payload.get("commands", {})
+        if isinstance(commands, dict):
+            if "namespace" in commands:
+                namespace = str(commands["namespace"] or "").strip()
+                if len(namespace) > 40 or any(char in namespace for char in "#/！!\r\n"):
+                    raise ValueError("命名空间最长 40 个字符，且不能包含命令前缀或换行。")
+                self.plugin.conf["command_namespace"] = namespace
+            if "enable_direct_commands" in commands:
+                self.plugin.conf["enable_direct_commands"] = self._as_bool(commands["enable_direct_commands"])
+
+        permissions = payload.get("permissions", {})
+        if isinstance(permissions, dict):
+            if "group_access_mode" in permissions:
+                mode = str(permissions["group_access_mode"] or "whitelist").lower()
+                self.plugin.conf["group_access_mode"] = mode if mode in {"whitelist", "all"} else "whitelist"
+            for key in ("allow_private_messages", "admins_unlimited"):
+                if key in permissions:
+                    self.plugin.conf[key] = self._as_bool(permissions[key])
+            for key in (
+                "allowed_users",
+                "blocked_users",
+                "group_whitelist",
+                "group_blacklist",
+                "unlimited_users",
+                "unlimited_groups",
+            ):
+                if key in permissions:
+                    self.plugin.conf[key] = self._id_list(permissions[key])
+                    if key == "group_whitelist":
+                        changed_dynamic_keys.add(key)
+
+    def _apply_prompt_persona_and_task_settings(
+        self, payload: Dict[str, Any], changed_dynamic_keys: set[str]
+    ) -> None:
+        prompt_tools = payload.get("prompt_tools", {})
+        if isinstance(prompt_tools, dict):
+            for key in ("enable_prompt_optimization", "enable_prompt_translation"):
+                if key in prompt_tools:
+                    self.plugin.conf[key] = self._as_bool(prompt_tools[key])
+            for key in (
+                "prompt_processor_base_url",
+                "prompt_optimization_model",
+                "prompt_translation_model",
+                "prompt_optimization_system_prompt",
+                "prompt_translation_system_prompt",
+            ):
+                if key in prompt_tools:
+                    self.plugin.conf[key] = str(prompt_tools[key] or "").strip()
+            if "custom_drawing_negative_prompt" in prompt_tools:
+                self.plugin.conf["custom_drawing_negative_prompt"] = str(
+                    prompt_tools["custom_drawing_negative_prompt"] or ""
+                ).strip()[:12_000]
+                changed_dynamic_keys.add("custom_drawing_negative_prompt")
+            if str(prompt_tools.get("prompt_processor_api_key", "") or "").strip():
+                self.plugin.conf["prompt_processor_api_key"] = str(prompt_tools["prompt_processor_api_key"]).strip()
+            if self._as_bool(prompt_tools.get("clear_prompt_processor_api_key", False)):
+                self.plugin.conf["prompt_processor_api_key"] = ""
+            if "prompt_processor_timeout" in prompt_tools:
+                self.plugin.conf["prompt_processor_timeout"] = self._as_int(prompt_tools["prompt_processor_timeout"], 5, 300)
+
+        persona = payload.get("persona", {})
+        if isinstance(persona, dict):
+            for source, target in (
+                ("name", "persona_name"),
+                ("description", "persona_description"),
+                ("default_outfit", "persona_default_outfit"),
+                ("photo_style", "persona_photo_style"),
+            ):
+                if source in persona:
+                    self.plugin.conf[target] = str(persona[source] or "").strip()
+                    changed_dynamic_keys.add(target)
+            if "negative_prompt" in persona:
+                self.plugin.conf["persona_negative_prompt"] = str(persona["negative_prompt"] or "").strip()[:12_000]
+                changed_dynamic_keys.add("persona_negative_prompt")
+            if "trigger_keywords" in persona:
+                self.plugin.conf["persona_trigger_keywords"] = [
+                    str(item).strip()[:80] for item in persona["trigger_keywords"] if str(item).strip()
+                ][:64]
+            if "default_prompt" in persona:
+                self.plugin.conf["persona_default_prompt"] = str(persona["default_prompt"] or "").strip()[:12_000]
+            if "scene_prompts" in persona:
+                self.plugin.conf["persona_scene_prompts"] = self._normalize_persona_scenes(persona["scene_prompts"])
+            if "character_type" in persona:
+                character_type = str(persona["character_type"] or "auto").strip().lower()
+                if character_type not in {"auto", "real", "anime"}:
+                    raise ValueError("人设形象类型必须是 auto、real 或 anime。")
+                self.plugin.conf["persona_character_type"] = character_type
+                changed_dynamic_keys.add("persona_character_type")
+            if "enable_daily_state" in persona:
+                self.plugin.conf["enable_persona_daily_state"] = self._as_bool(persona["enable_daily_state"])
+                changed_dynamic_keys.add("enable_persona_daily_state")
+            for source, target, options in (
+                ("outfit_mode", "persona_outfit_mode", {"daily", "llm"}),
+                ("expression_mode", "persona_expression_mode", {"fixed", "context", "diverse"}),
+            ):
+                if source in persona:
+                    value = str(persona[source] or "").strip().lower()
+                    if value not in options:
+                        raise ValueError("无效的自拍穿搭或表情模式。")
+                    self.plugin.conf[target] = value
+                    changed_dynamic_keys.add(target)
+            if "expression_history" in persona:
+                self.plugin.conf["persona_expression_history"] = self._as_int(persona["expression_history"], 0, 10)
+                changed_dynamic_keys.add("persona_expression_history")
+            for source, target in (
+                ("daily_outfits", "persona_daily_outfits"),
+                ("daily_moods", "persona_daily_moods"),
+                ("time_period_prompts", "persona_time_period_prompts"),
+            ):
+                if source in persona:
+                    raw_items = persona[source] if isinstance(persona[source], list) else []
+                    self.plugin.conf[target] = [
+                        str(item).strip()[:800] for item in raw_items if str(item).strip()
+                    ][:128]
+                    changed_dynamic_keys.add(target)
+            if "state_timezone" in persona:
+                self.plugin.conf["persona_state_timezone"] = str(
+                    persona["state_timezone"] or "Asia/Shanghai"
+                ).strip()[:120]
+                changed_dynamic_keys.add("persona_state_timezone")
+
+        tasks = payload.get("tasks", {})
+        if isinstance(tasks, dict):
+            for source, target, minimum, maximum in (
+                ("dedup_seconds", "task_dedup_seconds", 0, 86_400),
+                ("history_limit", "task_history_limit", 50, 5_000),
+                ("request_retention_days", "task_request_retention_days", 1, 90),
+            ):
+                if source in tasks:
+                    self.plugin.conf[target] = self._as_int(tasks[source], minimum, maximum)
+                    changed_dynamic_keys.add(target)
+            if "batch_failure_policy" in tasks:
+                self.plugin.conf["batch_failure_policy"] = normalize_policy(tasks["batch_failure_policy"])
+                changed_dynamic_keys.add("batch_failure_policy")
+            if "batch_max_skips" in tasks:
+                self.plugin.conf["batch_max_skips"] = self._as_int(tasks["batch_max_skips"], 0, 200)
+                changed_dynamic_keys.add("batch_max_skips")
+
+    async def _commit_usage_and_presets(
+        self, prepared: Dict[str, Any], changed_dynamic_keys: set[str]
+    ) -> None:
+        payload = prepared["payload"]
+        usage = payload.get("usage", {})
+        if isinstance(usage, dict):
+            if "global_total_limit" in usage:
+                await self.plugin.data_mgr.adjust_global_limit(usage["global_total_limit"])
+                changed_dynamic_keys.add("global_total_limit")
+            for key in ("enable_user_limit", "enable_group_limit", "enable_checkin", "enable_random_checkin"):
+                if key in usage:
+                    self.plugin.conf[key] = self._as_bool(usage[key])
+            for key, minimum, maximum in (
+                ("checkin_fixed_reward", 0, 999),
+                ("checkin_random_reward_max", 1, 999),
+            ):
+                if key in usage:
+                    self.plugin.conf[key] = self._as_int(usage[key], minimum, maximum)
+
+        if "presets" in payload:
+            previous_names = {row["name"] for row in self._preset_rows()}
+            normalized_presets = prepared["presets"]
+            self.plugin.conf["prompt_list"] = normalized_presets
+            preset_map = {
+                entry.split(":", 1)[0]: entry.split(":", 1)[1]
+                for entry in normalized_presets
+            }
+            await self.plugin.data_mgr.replace_user_prompts(preset_map)
+            preset_reference_index = prepared["preset_reference_index"]
+            if preset_reference_index is not None:
+                await self.plugin.data_mgr._save_json(
+                    self.plugin.data_mgr.preset_ref_images_file,
+                    preset_reference_index,
+                    strict=True,
+                )
+                self.plugin.data_mgr.preset_ref_images = preset_reference_index
+            for removed_name in previous_names - set(preset_map):
+                await self.plugin.data_mgr.clear_preset_ref_images(removed_name)
+            changed_dynamic_keys.add("prompt_list")
+
     async def save_config(self):
         payload = await self._json_body()
         persona = payload.get("persona", {})
@@ -918,335 +1286,15 @@ class LinghuiDashboardApi:
             value = usage["global_total_limit"]
             if isinstance(value, bool) or not isinstance(value, int) or value < -1:
                 return jsonify({"success": False, "message": "全局总次数必须为非负整数，-1 表示不限。"}), 400
+
         async with self._lock:
             try:
-                # Validate related route changes together before mutating live config.
-                channels = (self._normalize_channels(payload["channels"]) if "channels" in payload
-                            else self.plugin.conf.get("drawing_channels", []) or [])
-                channel_ids = {str(channel.get("id", "")) for channel in channels if isinstance(channel, dict)}
-                settings = payload.get("settings", {})
-                selected_persona = (settings.get("persona_channel_ids", self.plugin.conf.get("persona_channel_ids", []))
-                                    if isinstance(settings, dict) else self.plugin.conf.get("persona_channel_ids", []))
-                persona_selection_supplied = isinstance(settings, dict) and "persona_channel_ids" in settings
-                if "channels" in payload:
-                    renames = {str(row.get("original_id", "")): str(row.get("id", ""))
-                               for row in payload["channels"] if row.get("original_id")}
-                    payload = dict(payload)
-                    if isinstance(selected_persona, list):
-                        selected_persona = [renames.get(value, value) if isinstance(value, str) else value
-                                            for value in selected_persona]
-                    for key in ("active_drawing_channel", "reference_image_drawing_channel"):
-                        selected = str(payload.get(key, self.plugin.conf.get(key, "")) or "").strip()
-                        renamed = renames.get(selected, selected)
-                        if key in payload or renamed != selected or (selected and selected not in channel_ids):
-                            payload[key] = renamed if key in payload or renamed in channel_ids else ""
-                for key in ("active_drawing_channel", "reference_image_drawing_channel"):
-                    selected = str(payload.get(key, "") or "").strip()
-                    if key in payload and selected and selected not in channel_ids:
-                        raise ValueError("主渠道和带参考图渠道必须是已配置的渠道 ID。")
-                checked_persona_channels = None
-                if persona_selection_supplied or "channels" in payload:
-                    checked_persona_channels = self._normalize_persona_channels(selected_persona, channels)
-                presets = self._normalize_presets(payload["presets"]) if "presets" in payload else None
-                preset_reference_index = None
-                if presets is not None:
-                    previous_preset_names = {row["name"] for row in self._preset_rows()}
-                    preset_reference_index = self._prepare_preset_reference_renames(
-                        payload["presets"], previous_preset_names,
-                        self.plugin.data_mgr.preset_ref_images,
-                    )
-                bindings = None
-                preset_keys = ("channels", "presets", "preset_channel_bindings", "preset_generation_options")
-                if any(key in payload for key in preset_keys):
-                    bindings = self._prepare_preset_bindings(payload, channels, presets)
-                preset_options = None
-                if any(key in payload for key in ("presets", "preset_generation_options")):
-                    preset_options = self._prepare_preset_generation_options(payload, presets)
-                prepared_preset_settings = None
-                if any(key in payload for key in preset_keys):
-                    prepared_preset_settings = copy.deepcopy(dict(self.plugin.conf))
-                    store_preset_settings(prepared_preset_settings, options=preset_options, bindings=bindings)
-                    names = ({entry.split(":", 1)[0] for entry in presets} if presets is not None
-                             else {row["name"] for row in self._preset_rows()})
-                    prepared_preset_settings["preset_generation_options"] = [
-                        row for row in prepared_preset_settings["preset_generation_options"] if row["preset"] in names
-                    ]
-                # Persist only currently supported settings; retired single-endpoint
-                # fields from old clients cannot become active configuration again.
+                prepared = self._prepare_route_and_preset_updates(payload)
                 changed_dynamic_keys: set[str] = set()
-                if checked_persona_channels is not None and (
-                        persona_selection_supplied or checked_persona_channels != self.plugin.conf.get("persona_channel_ids", [])):
-                    self.plugin.conf["persona_channel_ids"] = checked_persona_channels
-                    changed_dynamic_keys.add("persona_channel_ids")
-                settings = payload.get("settings", {})
-                if isinstance(settings, dict):
-                    for key, minimum, maximum in (
-                        ("qq_image_delivery_max_mb", 1, 20),
-                        ("qq_image_delivery_max_edge", 512, 8192),
-                        ("qq_image_delivery_jpeg_quality", 80, 100),
-                        ("qq_image_send_concurrency", 1, 4),
-                        ("command_cooldown_seconds", 0, 3600),
-                        ("generation_cache_retention_days", 1, 365),
-                        ("generation_cache_max_mb", 0, 102_400),
-                        ("result_image_download_timeout", 5, 300),
-                        ("result_image_download_retries", 0, 10),
-                        ("download_retries", 0, 10),
-                        ("preset_table_columns", 2, 10),
-                    ):
-                        if key in settings:
-                            self.plugin.conf[key] = self._as_int(settings[key], minimum, maximum)
-                            if key.startswith("qq_image_") or key in {"command_cooldown_seconds", "generation_cache_retention_days", "generation_cache_max_mb"}:
-                                changed_dynamic_keys.add(key)
-                    if "qq_image_delivery_mode" in settings:
-                        mode = str(settings["qq_image_delivery_mode"] or "auto")
-                        if mode not in {"auto", "original"}:
-                            raise ValueError("QQ 图片发送方式必须为 auto 或 original。")
-                        self.plugin.conf["qq_image_delivery_mode"] = mode
-                        changed_dynamic_keys.add("qq_image_delivery_mode")
-                    if "generation_cache_trim_ratio" in settings:
-                        self.plugin.conf["generation_cache_trim_ratio"] = self._as_float(
-                            settings["generation_cache_trim_ratio"], 0.01, 0.90
-                        )
-                        changed_dynamic_keys.add("generation_cache_trim_ratio")
-                    if "preset_table_quality" in settings:
-                        quality = str(settings["preset_table_quality"] or "高清")
-                        self.plugin.conf["preset_table_quality"] = quality if quality in {"标准", "高清", "超清"} else "高清"
-                    if "generating_msg_template" in settings:
-                        template = str(settings["generating_msg_template"] or "").strip()[:500]
-                        self.plugin.conf["generating_msg_template"] = template or "🎨 收到请求，正在生成 [{preset}]..."
-                    for key in ("show_model_info", "enable_preset_ref_images", "enable_persona_mode", "debug_mode"):
-                        if key in settings:
-                            self.plugin.conf[key] = self._as_bool(settings[key])
-                    if "requester_tag_mode" in settings:
-                        self.plugin.conf["requester_tag_mode"] = normalize_tag_mode(settings["requester_tag_mode"])
-
-                if "channels" in payload:
-                    self.plugin.conf["drawing_channels"] = channels
-                    changed_dynamic_keys.add("drawing_channels")
-                if prepared_preset_settings is not None:
-                    self.plugin.conf["preset_generation_options"] = prepared_preset_settings["preset_generation_options"]
-                    self.plugin.conf["preset_config_version"] = prepared_preset_settings["preset_config_version"]
-                    self.plugin.conf.pop("preset_channel_bindings", None)
-                    changed_dynamic_keys.update(("preset_generation_options", "preset_channel_bindings", "preset_config_version"))
-                if "active_drawing_channel" in payload:
-                    active_channel = str(payload["active_drawing_channel"] or "").strip()
-                    channel_ids = {
-                        str(item.get("id", ""))
-                        for item in self.plugin.conf.get("drawing_channels", []) or []
-                        if isinstance(item, dict)
-                    }
-                    if active_channel and active_channel not in channel_ids:
-                        raise ValueError("当前主渠道必须是已配置的渠道 ID。")
-                    self.plugin.conf["active_drawing_channel"] = active_channel
-                    changed_dynamic_keys.add("active_drawing_channel")
-                if "reference_image_drawing_channel" in payload:
-                    reference_channel = str(payload["reference_image_drawing_channel"] or "").strip()
-                    channel_ids = {
-                        str(item.get("id", ""))
-                        for item in self.plugin.conf.get("drawing_channels", []) or []
-                        if isinstance(item, dict)
-                    }
-                    if reference_channel and reference_channel not in channel_ids:
-                        raise ValueError("带参考图优先渠道必须是已配置的渠道 ID。")
-                    self.plugin.conf["reference_image_drawing_channel"] = reference_channel
-                    changed_dynamic_keys.add("reference_image_drawing_channel")
-
-                route_policy = payload.get("route_policy", {})
-                if isinstance(route_policy, dict):
-                    route_fields = (
-                        ("failure_threshold", "channel_failure_threshold", 1, 20),
-                        ("cooldown_seconds", "channel_cooldown_seconds", 5, 3600),
-                        ("key_retry_count", "channel_key_retry_count", 0, 20),
-                    )
-                    for source, target, minimum, maximum in route_fields:
-                        if source in route_policy:
-                            self.plugin.conf[target] = self._as_int(route_policy[source], minimum, maximum)
-                            changed_dynamic_keys.add(target)
-                    if "fallback_on_safety_error" in route_policy:
-                        self.plugin.conf["fallback_on_safety_error"] = self._as_bool(
-                            route_policy["fallback_on_safety_error"]
-                        )
-                        changed_dynamic_keys.add("fallback_on_safety_error")
-                    for key in ("enable_session_model_override", "enable_session_channel_override"):
-                        if key in route_policy:
-                            self.plugin.conf[key] = self._as_bool(route_policy[key])
-                            changed_dynamic_keys.add(key)
-                    if "session_override_ttl_minutes" in route_policy:
-                        ttl_minutes = self._as_int(
-                            route_policy["session_override_ttl_minutes"], 0, 43_200
-                        )
-                        self.plugin.conf["session_override_ttl_minutes"] = ttl_minutes
-                        changed_dynamic_keys.add("session_override_ttl_minutes")
-                        store = getattr(self.plugin, "session_overrides", None)
-                        if store is not None and callable(getattr(store, "set_ttl_minutes", None)):
-                            store.set_ttl_minutes(ttl_minutes)
-
-                commands = payload.get("commands", {})
-                if isinstance(commands, dict):
-                    if "namespace" in commands:
-                        namespace = str(commands["namespace"] or "").strip()
-                        if len(namespace) > 40 or any(char in namespace for char in "#/！!\r\n"):
-                            raise ValueError("命名空间最长 40 个字符，且不能包含命令前缀或换行。")
-                        self.plugin.conf["command_namespace"] = namespace
-                    if "enable_direct_commands" in commands:
-                        self.plugin.conf["enable_direct_commands"] = self._as_bool(commands["enable_direct_commands"])
-
-                permissions = payload.get("permissions", {})
-                if isinstance(permissions, dict):
-                    if "group_access_mode" in permissions:
-                        mode = str(permissions["group_access_mode"] or "whitelist").lower()
-                        self.plugin.conf["group_access_mode"] = mode if mode in {"whitelist", "all"} else "whitelist"
-                    for key in ("allow_private_messages", "admins_unlimited"):
-                        if key in permissions:
-                            self.plugin.conf[key] = self._as_bool(permissions[key])
-                    for key in (
-                        "allowed_users", "blocked_users", "group_whitelist", "group_blacklist",
-                        "unlimited_users", "unlimited_groups",
-                    ):
-                        if key in permissions:
-                            self.plugin.conf[key] = self._id_list(permissions[key])
-                            if key == "group_whitelist":
-                                changed_dynamic_keys.add(key)
-
-                usage = payload.get("usage", {})
-                if isinstance(usage, dict):
-                    if "global_total_limit" in usage:
-                        await self.plugin.data_mgr.adjust_global_limit(usage["global_total_limit"])
-                        changed_dynamic_keys.add("global_total_limit")
-                    for key in ("enable_user_limit", "enable_group_limit", "enable_checkin", "enable_random_checkin"):
-                        if key in usage:
-                            self.plugin.conf[key] = self._as_bool(usage[key])
-                    for key, minimum, maximum in (
-                        ("checkin_fixed_reward", 0, 999),
-                        ("checkin_random_reward_max", 1, 999),
-                    ):
-                        if key in usage:
-                            self.plugin.conf[key] = self._as_int(usage[key], minimum, maximum)
-
-                prompt_tools = payload.get("prompt_tools", {})
-                if isinstance(prompt_tools, dict):
-                    for key in ("enable_prompt_optimization", "enable_prompt_translation"):
-                        if key in prompt_tools:
-                            self.plugin.conf[key] = self._as_bool(prompt_tools[key])
-                    for key in (
-                        "prompt_processor_base_url", "prompt_optimization_model", "prompt_translation_model",
-                        "prompt_optimization_system_prompt", "prompt_translation_system_prompt",
-                    ):
-                        if key in prompt_tools:
-                            self.plugin.conf[key] = str(prompt_tools[key] or "").strip()
-                    if "custom_drawing_negative_prompt" in prompt_tools:
-                        self.plugin.conf["custom_drawing_negative_prompt"] = str(
-                            prompt_tools["custom_drawing_negative_prompt"] or ""
-                        ).strip()[:12_000]
-                        changed_dynamic_keys.add("custom_drawing_negative_prompt")
-                    if str(prompt_tools.get("prompt_processor_api_key", "") or "").strip():
-                        self.plugin.conf["prompt_processor_api_key"] = str(prompt_tools["prompt_processor_api_key"]).strip()
-                    if self._as_bool(prompt_tools.get("clear_prompt_processor_api_key", False)):
-                        self.plugin.conf["prompt_processor_api_key"] = ""
-                    if "prompt_processor_timeout" in prompt_tools:
-                        self.plugin.conf["prompt_processor_timeout"] = self._as_int(prompt_tools["prompt_processor_timeout"], 5, 300)
-
-                persona = payload.get("persona", {})
-                if isinstance(persona, dict):
-                    field_map = {
-                        "name": "persona_name",
-                        "description": "persona_description",
-                        "default_outfit": "persona_default_outfit",
-                        "photo_style": "persona_photo_style",
-                    }
-                    for source, target in field_map.items():
-                        if source in persona:
-                            self.plugin.conf[target] = str(persona[source] or "").strip()
-                            changed_dynamic_keys.add(target)
-                    if "negative_prompt" in persona:
-                        self.plugin.conf["persona_negative_prompt"] = str(persona["negative_prompt"] or "").strip()[:12_000]
-                        changed_dynamic_keys.add("persona_negative_prompt")
-                    if "trigger_keywords" in persona:
-                        self.plugin.conf["persona_trigger_keywords"] = [
-                            str(item).strip()[:80] for item in persona["trigger_keywords"]
-                            if str(item).strip()
-                        ][:64]
-                    if "default_prompt" in persona:
-                        self.plugin.conf["persona_default_prompt"] = str(persona["default_prompt"] or "").strip()[:12_000]
-                    if "scene_prompts" in persona:
-                        self.plugin.conf["persona_scene_prompts"] = self._normalize_persona_scenes(persona["scene_prompts"])
-                    if "character_type" in persona:
-                        character_type = str(persona["character_type"] or "auto").strip().lower()
-                        if character_type not in {"auto", "real", "anime"}:
-                            raise ValueError("人设形象类型必须是 auto、real 或 anime。")
-                        self.plugin.conf["persona_character_type"] = character_type
-                        changed_dynamic_keys.add("persona_character_type")
-                    if "enable_daily_state" in persona:
-                        self.plugin.conf["enable_persona_daily_state"] = self._as_bool(persona["enable_daily_state"])
-                        changed_dynamic_keys.add("enable_persona_daily_state")
-                    for source, target, options in (
-                        ("outfit_mode", "persona_outfit_mode", {"daily", "llm"}),
-                        ("expression_mode", "persona_expression_mode", {"fixed", "context", "diverse"}),
-                    ):
-                        if source in persona:
-                            value = str(persona[source] or "").strip().lower()
-                            if value not in options:
-                                raise ValueError("无效的自拍穿搭或表情模式。")
-                            self.plugin.conf[target] = value
-                            changed_dynamic_keys.add(target)
-                    if "expression_history" in persona:
-                        self.plugin.conf["persona_expression_history"] = self._as_int(persona["expression_history"], 0, 10)
-                        changed_dynamic_keys.add("persona_expression_history")
-                    for source, target in (
-                        ("daily_outfits", "persona_daily_outfits"),
-                        ("daily_moods", "persona_daily_moods"),
-                        ("time_period_prompts", "persona_time_period_prompts"),
-                    ):
-                        if source in persona:
-                            raw_items = persona[source] if isinstance(persona[source], list) else []
-                            self.plugin.conf[target] = [
-                                str(item).strip()[:800] for item in raw_items if str(item).strip()
-                            ][:128]
-                            changed_dynamic_keys.add(target)
-                    if "state_timezone" in persona:
-                        self.plugin.conf["persona_state_timezone"] = str(
-                            persona["state_timezone"] or "Asia/Shanghai"
-                        ).strip()[:120]
-                        changed_dynamic_keys.add("persona_state_timezone")
-
-                tasks = payload.get("tasks", {})
-                if isinstance(tasks, dict):
-                    for source, target, minimum, maximum in (
-                        ("dedup_seconds", "task_dedup_seconds", 0, 86_400),
-                        ("history_limit", "task_history_limit", 50, 5_000),
-                        ("request_retention_days", "task_request_retention_days", 1, 90),
-                    ):
-                        if source in tasks:
-                            self.plugin.conf[target] = self._as_int(tasks[source], minimum, maximum)
-                            changed_dynamic_keys.add(target)
-                    if "batch_failure_policy" in tasks:
-                        self.plugin.conf["batch_failure_policy"] = normalize_policy(
-                            tasks["batch_failure_policy"]
-                        )
-                        changed_dynamic_keys.add("batch_failure_policy")
-                    if "batch_max_skips" in tasks:
-                        self.plugin.conf["batch_max_skips"] = self._as_int(tasks["batch_max_skips"], 0, 200)
-                        changed_dynamic_keys.add("batch_max_skips")
-
-                if "presets" in payload:
-                    previous_names = {row["name"] for row in self._preset_rows()}
-                    normalized_presets = presets
-                    self.plugin.conf["prompt_list"] = normalized_presets
-                    preset_map = {
-                        entry.split(":", 1)[0]: entry.split(":", 1)[1]
-                        for entry in normalized_presets
-                    }
-                    await self.plugin.data_mgr.replace_user_prompts(preset_map)
-                    if preset_reference_index is not None:
-                        await self.plugin.data_mgr._save_json(
-                            self.plugin.data_mgr.preset_ref_images_file,
-                            preset_reference_index,
-                            strict=True,
-                        )
-                        self.plugin.data_mgr.preset_ref_images = preset_reference_index
-                    for removed_name in previous_names - set(preset_map):
-                        await self.plugin.data_mgr.clear_preset_ref_images(removed_name)
-                    changed_dynamic_keys.add("prompt_list")
+                self._apply_runtime_and_channel_settings(prepared, changed_dynamic_keys)
+                self._apply_route_and_access_settings(prepared["payload"], changed_dynamic_keys)
+                await self._commit_usage_and_presets(prepared, changed_dynamic_keys)
+                self._apply_prompt_persona_and_task_settings(prepared["payload"], changed_dynamic_keys)
 
                 self.plugin.data_mgr.reload_prompts()
                 self.plugin._load_persona_scenes()

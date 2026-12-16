@@ -414,7 +414,7 @@ class ImageManager:
                 try:
                     if Path(src).is_file():
                         is_local_file = True
-                except:
+                except Exception:
                     pass
 
             if src.startswith("http"):
@@ -857,7 +857,7 @@ class ImageManager:
         try:
             if font_path and Path(font_path).exists():
                 font = ImageFont.truetype(font_path, fs)
-        except:
+        except Exception:
             pass
 
         if not font:
@@ -875,12 +875,13 @@ class ImageManager:
             img_path = data_mgr.get_preset_image_path(name)
             if img_path:
                 try:
-                    p_img = PILImage.open(img_path).convert('RGB')
+                    with PILImage.open(img_path) as raw_img:
+                        p_img = raw_img.convert('RGB')
                     p_img.thumbnail((cw - 2 * padding, image_area_h - 2 * padding), PILImage.Resampling.LANCZOS)
                     ix = x + (cw - p_img.width) // 2
                     iy = y + (image_area_h - p_img.height) // 2
                     canvas.paste(p_img, (ix, iy))
-                except:
+                except Exception:
                     pass
 
             draw.rectangle([x, y, x + cw, y + ch], outline='black', width=1)
@@ -890,7 +891,7 @@ class ImageManager:
                 bbox = draw.textbbox((0, 0), disp_name, font=font)
                 text_w = bbox[2] - bbox[0]
                 text_h = bbox[3] - bbox[1]
-            except:
+            except Exception:
                 text_w = len(disp_name) * (fs // 2)
                 text_h = fs
 

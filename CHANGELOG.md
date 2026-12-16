@@ -1,3 +1,10 @@
+## v3.20.0
+
+- Harden result image downloads with bounded streaming reads (default 50MB, configurable via `result_image_max_bytes`) and block cloud metadata / link-local / non-HTTP download targets while preserving local relay support.
+- Unify background task tracking across batch and config-refresh paths so `terminate()` cancels all in-flight tasks cleanly, and fix exception logging in background task completion callbacks.
+- Replace all bare `except:` blocks across core modules to avoid swallowing `asyncio.CancelledError`, and harden atomic JSON persistence with unique per-write temp filenames and failure cleanup.
+- Refactor `api_manager._call_api_transport()` and `dashboard_api.save_config()` into focused helper methods, extract non-blocking PDF packaging helpers into `pdf_packaging.py`, remove deprecated `@register` decorator, and add `pyproject.toml` so `pytest` works out of the box.
+
 ## v3.19.9
 
 - Add per-preset aspect ratio with an empty value inheriting the existing prompt and channel resolution; an explicitly requested ratio takes priority.

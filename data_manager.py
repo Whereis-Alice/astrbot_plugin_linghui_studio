@@ -141,13 +141,21 @@ class DataManager:
             logger.error(f"Failed to load {file_path}: {e}")
 
     async def _save_json(self, file_path: Path, data: Any, *, strict: bool = False):
+        temp_path = file_path.with_name(f".{file_path.name}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             content = json.dumps(data, indent=4, ensure_ascii=False)
-            temp_path = file_path.with_suffix(f"{file_path.suffix}.tmp")
 
             def _atomic_write():
-                temp_path.write_text(content, "utf-8")
-                os.replace(temp_path, file_path)
+                try:
+                    temp_path.write_text(content, "utf-8")
+                    os.replace(temp_path, file_path)
+                except Exception:
+                    try:
+                        if temp_path.exists():
+                            temp_path.unlink()
+                    except OSError:
+                        pass
+                    raise
 
             await asyncio.to_thread(_atomic_write)
         except Exception as e:

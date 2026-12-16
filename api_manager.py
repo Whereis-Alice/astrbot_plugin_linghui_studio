@@ -404,7 +404,7 @@ class ApiManager:
                             
                             deep_url = find_url(args)
                             if deep_url: return deep_url
-                        except:
+                        except Exception:
                             pass
 
                         # 尝试1: 字符串正则查找 base64 (优先找base64，因为它最明确)
@@ -896,7 +896,7 @@ class ApiManager:
                                     continue
                                 return f"Images API Multipart Error {resp.status}: edits endpoint unsupported: {err_msg} | URL: {url}"
                             return f"Images API Multipart Error {resp.status}: {err_msg} | URL: {url}"
-                        except:
+                        except Exception:
                             if has_input_image and self._is_images_edits_unsupported_error(resp_text):
                                 if idx < len(candidate_urls) - 1:
                                     logger.warning(f"Images API multipart edits endpoint unsupported, trying next candidate: {candidate_urls[idx + 1]}")
@@ -1058,7 +1058,7 @@ class ApiManager:
                                 err_msg = json.dumps(err_json["error"], ensure_ascii=False)
                             else:
                                 err_msg = json.dumps(err_json, ensure_ascii=False)
-                        except:
+                        except Exception:
                             pass
 
                         if has_input_image and self._is_images_edits_unsupported_error(err_msg):
@@ -1154,12 +1154,78 @@ class ApiManager:
 
         return img_url
 
+    _DEFAULT_MAX_RESULT_IMAGE_BYTES = 50 * 1024 * 1024
+
+    def _result_image_max_bytes(self) -> int:
+        raw = self.config.get("result_image_max_bytes", self._DEFAULT_MAX_RESULT_IMAGE_BYTES)
+        try:
+            parsed = int(raw or self._DEFAULT_MAX_RESULT_IMAGE_BYTES)
+        except (TypeError, ValueError):
+            parsed = self._DEFAULT_MAX_RESULT_IMAGE_BYTES
+        return max(1024 * 1024, parsed)
+
+    @classmethod
+    def _is_blocked_metadata_url(cls, img_url: str, base_url: str = None) -> bool:
+        """拒绝公网上游重定向到云元数据/链路本地地址，保留本地中转兼容。"""
+        try:
+            parsed = urlparse(img_url)
+        except Exception:
+            return False
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return True
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            return True
+        if host in {"metadata.google.internal", "metadata.goog", "instance-data"}:
+            return True
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if ip_obj.is_link_local or str(ip_obj) == "fd00:ec2::254":
+            return True
+        return False
+
+    @staticmethod
+    async def _read_bounded_image_bytes(img_resp, max_bytes: int) -> tuple[bytes | None, str]:
+        headers = getattr(img_resp, "headers", None) or {}
+        content_length = headers.get("Content-Length") or headers.get("content-length")
+        if content_length is not None:
+            try:
+                declared = int(str(content_length).strip())
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > max_bytes:
+                limit_mb = max_bytes / (1024 * 1024)
+                return None, f"结果图片体积超过上限 ({limit_mb:.0f}MB)"
+        content = getattr(img_resp, "content", None)
+        iter_chunked = getattr(content, "iter_chunked", None)
+        if callable(iter_chunked):
+            chunks = bytearray()
+            async for chunk in iter_chunked(64 * 1024):
+                if not chunk:
+                    continue
+                chunks.extend(chunk)
+                if len(chunks) > max_bytes:
+                    limit_mb = max_bytes / (1024 * 1024)
+                    return None, f"结果图片体积超过上限 ({limit_mb:.0f}MB)"
+            return bytes(chunks), ""
+        data = await img_resp.read()
+        if data and len(data) > max_bytes:
+            limit_mb = max_bytes / (1024 * 1024)
+            return None, f"结果图片体积超过上限 ({limit_mb:.0f}MB)"
+        return data, ""
+
     async def _download_result_image(self, img_url: str, proxy: str = None, base_url: str = None) -> bytes | str:
-        """下载模型返回的结果图片，增加重试与容错，避免外链偶发重置导致整次任务失败"""
+        """下载模型返回的结果图片，增加重试、体积上限与容错，避免外链偶发重置导致整次任务失败"""
         if not img_url:
             return "结果图片地址为空"
 
         img_url = self._resolve_result_image_url(img_url, base_url)
+        if self._is_blocked_metadata_url(img_url, base_url):
+            logger.warning(f"已拒绝不安全的结果图片地址: {img_url[:120]}")
+            return "结果图片地址不安全，已拒绝下载"
+        max_bytes = self._result_image_max_bytes()
         proxy = self._get_request_proxy(img_url, proxy)
 
         session = await self._get_session()
@@ -1209,7 +1275,9 @@ class ApiManager:
                     if img_resp.status != 200:
                         return route_name, None, f"下载结果图失败，HTTP {img_resp.status}"
 
-                    data = await img_resp.read()
+                    data, size_error = await self._read_bounded_image_bytes(img_resp, max_bytes)
+                    if size_error:
+                        return route_name, None, size_error
                     if not data:
                         return route_name, None, "下载结果图失败，返回内容为空"
 
@@ -1529,6 +1597,313 @@ class ApiManager:
             )
         return result
 
+    def _build_transport_request(
+        self,
+        interface_mode: str,
+        mode: str,
+        url: str,
+        key: str,
+        model: str,
+        final_prompt: str,
+        images: List[bytes],
+        generation_params: Dict[str, Any],
+    ) -> tuple[str, Dict[str, str], Dict[str, Any]]:
+        """Build URL, headers, and JSON body for Gemini official or OpenAI/Generic chat."""
+        headers = {"Content-Type": "application/json"}
+        safety_settings = [
+            {"category": c, "threshold": "BLOCK_NONE"}
+            for c in [
+                "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "HARM_CATEGORY_CIVIC_INTEGRITY",
+            ]
+        ]
+
+        if mode == "gemini_official":
+            if interface_mode != "custom_endpoint":
+                # 无论用户填了域名、v1、v1beta 还是完整接口路径，都先还原为基础地址，
+                # 再由 gemini_official 模式统一补全官方 v1beta generateContent 路径。
+                url = self._build_gemini_api_url(url, model)
+                logger.info(f"Gemini API 地址已按接口模式规范化为: {url}")
+            headers["x-goog-api-key"] = key
+
+            parts = [{"text": final_prompt}]
+            for img in images:
+                mime = self.get_mime_type(img)
+                parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(img).decode()}})
+
+            payload = {
+                "contents": [{"parts": parts}],
+                "generationConfig": {
+                    "maxOutputTokens": 4096,
+                    "responseModalities": ["TEXT", "IMAGE"],
+                    "imageConfig": {
+                        "aspectRatio": generation_params["aspect_ratio"],
+                        "imageSize": generation_params["resolution"],
+                    },
+                },
+                "safetySettings": safety_settings,
+            }
+            return url, headers, payload
+
+        # OpenAI / Generic 构造：允许用户只填写 Base URL，自动补全 chat/completions
+        url = self._normalize_generic_chat_url(url)
+        headers["Authorization"] = f"Bearer {key}"
+
+        content_list = [{"type": "text", "text": final_prompt}]
+        for img in images:
+            b64 = base64.b64encode(img).decode()
+            mime = self.get_mime_type(img)
+            content_list.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{b64}"},
+            })
+
+        use_stream = self.config.get("use_stream", False)
+        # Some relay billing rules reference param("n"). Supplying the standard
+        # optional field avoids a nil arithmetic error while remaining valid.
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": content_list}],
+            "stream": use_stream,
+            "max_tokens": 4096,
+            "n": 1,
+        }
+
+        lower_model = model.lower()
+        if "gemini" in lower_model or "banana" in lower_model:
+            payload["modalities"] = ["image", "text"]
+            payload["safetySettings"] = safety_settings
+            payload["image_config"] = {
+                "aspect_ratio": generation_params["aspect_ratio"],
+                "image_size": generation_params["resolution"],
+            }
+        return url, headers, payload
+
+    @staticmethod
+    def _format_http_error_response(status: int, resp_text: str, active_url: str, mode: str) -> str:
+        """Format non-200 HTTP response errors consistently."""
+        try:
+            err_json = json.loads(resp_text)
+            if "error" in err_json:
+                err_msg = json.dumps(err_json["error"], ensure_ascii=False)
+                return f"API Error {status}: {err_msg} | URL: {active_url}"
+            if any(k in err_json for k in ["message", "type", "code", "param"]):
+                err_msg = json.dumps(err_json, ensure_ascii=False)
+                return f"API Error {status}: {err_msg} | URL: {active_url}"
+        except Exception:
+            pass
+
+        if "<html" in resp_text.lower():
+            if mode == "generic":
+                return (
+                    f"HTTP {status}: 服务端返回了网页而非数据。当前尝试地址: {active_url}。\n"
+                    f"请填写 API 基础地址，而不是网站首页。例如应填写接口所在前缀，如 https://域名/api 或 https://域名/openai。"
+                )
+            return f"HTTP {status}: 服务端返回了网页而非数据，请检查URL配置。"
+
+        return f"HTTP {status}: {resp_text[:200]} | URL: {active_url}"
+
+    def _parse_non_json_response(
+        self, resp_text: str, resp_payload: Any, resp_kind: str, active_url: str
+    ) -> dict | bytes | str:
+        """Parse SSE streams, mixed payloads, or salvage raw base64 when JSON decoding fails."""
+        heartbeat_tolerant = self.config.get("stream_heartbeat_tolerant", True) is not False
+        is_stream = resp_kind == "sse" or "data: " in resp_text
+        if heartbeat_tolerant and not is_stream:
+            is_stream = looks_like_sse(resp_text)
+
+        if is_stream:
+            full_content = ""
+            tool_calls_buffer: Dict[int, str] = {}
+            lines = (
+                ["data: " + chunk for chunk in iter_sse_payloads(resp_text)]
+                if heartbeat_tolerant
+                else resp_text.splitlines()
+            )
+            valid_stream = False
+            extracted_images: List[Any] = []
+            extracted_data_arr: List[Any] = []
+            extracted_urls: List[str] = []
+
+            for line in lines:
+                line = line.strip()
+                if not (line.startswith("data: ") and line != "data: [DONE]"):
+                    continue
+                try:
+                    chunk_str = line[6:]
+                    if not chunk_str:
+                        continue
+                    chunk = json.loads(chunk_str)
+                    valid_stream = True
+                    if "choices" in chunk and chunk["choices"]:
+                        delta = chunk["choices"][0].get("delta", {})
+                        if "content" in delta and delta["content"]:
+                            full_content += delta["content"]
+                        if "tool_calls" in delta and delta["tool_calls"]:
+                            for tc in delta["tool_calls"]:
+                                tc_idx = tc.get("index", 0)
+                                tool_calls_buffer.setdefault(tc_idx, "")
+                                if "function" in tc and "arguments" in tc["function"]:
+                                    tool_calls_buffer[tc_idx] += tc["function"]["arguments"]
+                        self._collect_stream_media(delta, extracted_images, extracted_data_arr, extracted_urls)
+                    self._collect_stream_media(chunk, extracted_images, extracted_data_arr, extracted_urls)
+                except Exception:
+                    pass
+
+            if valid_stream:
+                msg_obj: Dict[str, Any] = {"content": full_content, "role": "assistant"}
+                if tool_calls_buffer:
+                    msg_obj["tool_calls"] = [
+                        {"function": {"arguments": tool_calls_buffer[tc_idx]}}
+                        for tc_idx in sorted(tool_calls_buffer.keys())
+                    ]
+                if extracted_images:
+                    msg_obj["images"] = extracted_images
+                if extracted_urls:
+                    msg_obj["images"] = msg_obj.get("images", [])
+                    msg_obj["images"].extend(extracted_urls)
+
+                res_data: Dict[str, Any] = {"choices": [{"message": msg_obj, "finish_reason": "stop"}]}
+                if extracted_data_arr:
+                    res_data["data"] = extracted_data_arr
+
+                if not full_content and not tool_calls_buffer and not extracted_images and not extracted_data_arr and not extracted_urls:
+                    for line in lines:
+                        if '"error"' in line:
+                            try:
+                                chunk = json.loads(line.replace("data: ", "").strip())
+                                if "error" in chunk:
+                                    return json.dumps(chunk["error"], ensure_ascii=False)
+                            except Exception:
+                                pass
+                return res_data
+
+            rescued = extract_mixed_image_payload(resp_text)
+            if rescued is None:
+                return f"数据解析失败: 看起来是流式数据但无法解析. 内容: {resp_text[:100]}..."
+            logger.warning("流式数据无法解析，但从文本中挽救到图片负载")
+            return rescued
+
+        if resp_kind == "mixed" and isinstance(resp_payload, dict):
+            logger.warning("响应为文本夹图形态，已按混合负载解析")
+            return resp_payload
+
+        b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', resp_text)
+        if b64_match:
+            logger.warning("在非JSON/非标准流解析失败分支中找到了base64，已挽救")
+            img_url = b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
+            if img_url.startswith("data:"):
+                return base64.b64decode(img_url.split(",")[-1])
+
+        pure_b64_match = re.search(r'"([A-Za-z0-9+/]{1000,}={0,2})"', resp_text)
+        if pure_b64_match:
+            logger.warning("在非JSON/非标准流解析失败分支中找到了纯base64，已挽救")
+            img_url = self._base64_image_uri(pure_b64_match.group(1))
+            return base64.b64decode(img_url.split(",")[-1])
+
+        return f"数据解析失败: 返回内容不是 JSON. 内容: {resp_text[:100]}... | URL: {active_url}"
+
+    @staticmethod
+    def _collect_stream_media(
+        container: Dict[str, Any],
+        extracted_images: List[Any],
+        extracted_data_arr: List[Any],
+        extracted_urls: List[str],
+    ) -> None:
+        if "images" in container and isinstance(container["images"], list):
+            extracted_images.extend(container["images"])
+        if "data" in container and isinstance(container["data"], list):
+            extracted_data_arr.extend(container["data"])
+        if "image_url" in container:
+            image_url = container["image_url"]
+            if isinstance(image_url, str):
+                extracted_urls.append(image_url)
+            elif isinstance(image_url, dict) and image_url.get("url"):
+                extracted_urls.append(image_url["url"])
+        if "url" in container and isinstance(container["url"], str):
+            extracted_urls.append(container["url"])
+
+    def _rescue_image_url_from_raw(self, res_data: Any, resp_text: str) -> str | None:
+        """Last-resort regex extraction when structured fields contain no image."""
+        raw_str = str(res_data)
+        b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', raw_str)
+        if b64_match:
+            logger.warning("在报错分支的终极fallback中找到了base64，已挽救")
+            return b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
+
+        pure_b64_match = re.search(r'"([A-Za-z0-9+/]{1000,}={0,2})"', raw_str)
+        if pure_b64_match:
+            logger.warning("在报错分支的终极fallback中找到了纯base64，已挽救")
+            return self._base64_image_uri(pure_b64_match.group(1))
+
+        raw_resp_b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', resp_text)
+        if raw_resp_b64_match:
+            logger.warning("在原始流响应中找到了base64，已挽救")
+            return raw_resp_b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
+
+        raw_resp_url_match = re.search(r'(https?://[^\s<>")\]]+)', resp_text)
+        if raw_resp_url_match:
+            logger.warning("在原始流响应中找到了图片URL，已挽救")
+            return raw_resp_url_match.group(1).rstrip(")>,'\".")
+        return None
+
+    @staticmethod
+    def _diagnose_missing_image_response(res_data: Dict[str, Any], resp_text: str, model: str) -> str:
+        """Explain why a 200 OK Gemini/OpenAI response produced no image."""
+        if "candidates" in res_data and res_data["candidates"]:
+            cand = res_data["candidates"][0]
+            finish_reason = cand.get("finishReason", "UNKNOWN")
+            if finish_reason not in ["STOP", "MAX_TOKENS"]:
+                return f"生成被终止，原因: {finish_reason} (通常是安全过滤导致)"
+
+            content_obj = cand.get("content") or {}
+            parts = content_obj.get("parts")
+            if not parts:
+                cand_str = json.dumps(cand, ensure_ascii=False)
+                logger.warning(f"Gemini API returned empty parts: {cand_str}")
+                return (
+                    f"模型响应为空 (finishReason={finish_reason})。请确认使用的模型 ({model}) 是否支持生图，"
+                    f"或者 Prompt 是否触发了隐性过滤。\nRaw: {cand_str[:100]}..."
+                )
+            texts = [p.get("text", "") for p in parts if "text" in p]
+            if texts:
+                text_msg = "\n".join(texts).strip()
+                if text_msg:
+                    return text_msg
+
+        if "choices" in res_data and isinstance(res_data["choices"], list) and len(res_data["choices"]) > 0:
+            choice = res_data["choices"][0]
+            finish_reason = choice.get("finish_reason", "UNKNOWN")
+            msg = choice.get("message", {})
+            content = msg.get("content")
+            has_tools = "tool_calls" in msg and bool(msg["tool_calls"])
+
+            if content is None and not has_tools:
+                refusal = msg.get("refusal")
+                if refusal:
+                    return f"生成请求被拒绝: {refusal}"
+                choice_str = json.dumps(choice, ensure_ascii=False)
+                logger.warning(f"OpenAI API content is None: {choice_str}")
+                return f"API 返回内容为空。finish_reason: {finish_reason}。\nDEBUG: {choice_str[:200]}..."
+
+            if isinstance(content, str) and not content.strip() and not has_tools:
+                if finish_reason == "content_filter":
+                    return "❌ 生成被拦截: 触发了安全过滤 (content_filter)。建议修改 Prompt 或重试。"
+                if "data:image/" in resp_text or '"images"' in resp_text or '"image_url"' in resp_text or '"url"' in resp_text:
+                    logger.warning("检测到空文本响应，但原始响应中仍包含疑似图片字段，已跳过空字符串误报")
+                else:
+                    return f"API 返回内容为空字符串。finish_reason: {finish_reason}。"
+
+            if isinstance(content, str) and content.strip():
+                return content.strip()
+            if has_tools:
+                return "API返回了工具调用但无法解析出图片。请重试或检查接口。"
+
+        return f"API请求成功但未找到图片数据。Raw: {str(res_data)[:300]}..."
+
     async def _call_api_transport(self, images: List[bytes], prompt: str,
                                    model: str, key: str, interface_mode: str,
                                    proxy: str = None,
@@ -1539,17 +1914,11 @@ class ApiManager:
         call_start = asyncio.get_running_loop().time()
         mode = "gemini_official" if interface_mode == "gemini_official" else "generic"
 
-        # 1. 确定 URL
         base = self._get_base_url(interface_mode)
-
         if not base:
             return "API URL 未配置"
 
-        # 3. 构造请求
-        headers = {"Content-Type": "application/json"}
-        payload = {}
         url = base.rstrip("/")
-
         default_aspect_ratio = self.config.get("image_aspect_ratio", "4:3")
         if images:
             default_aspect_ratio = detect_aspect_ratio_from_image(images[0], default_aspect_ratio)
@@ -1581,9 +1950,6 @@ class ApiManager:
         if interface_mode == "openai_image" or custom_kind == "image":
             exact_image_endpoint = interface_mode == "custom_endpoint"
             if custom_kind == "image" and self._looks_like_openai_images_collection_endpoint(base):
-                # A bare /v1/images URL is a collection path, not a callable
-                # endpoint.  Normalize it exactly as openai_image mode instead
-                # of issuing an opaque upstream 400/404.
                 logger.warning(
                     "Custom image endpoint %s looks like an incomplete OpenAI Images base; "
                     "using standard /v1/images/generations or /v1/images/edits.",
@@ -1595,102 +1961,22 @@ class ApiManager:
                 generation_params=generation_params,
                 exact_endpoint=exact_image_endpoint,
             )
-        # 画质强化 Prompt
-        res_set = generation_params["resolution"]
-        final_prompt = self._images_prompt(prompt, model, res_set)
 
-        if mode == "gemini_official":
-            if interface_mode != "custom_endpoint":
-                # 无论用户填了域名、v1、v1beta 还是完整接口路径，都先还原为基础地址，
-                # 再由 gemini_official 模式统一补全官方 v1beta generateContent 路径。
-                url = self._build_gemini_api_url(url, model)
-                logger.info(f"Gemini API 地址已按接口模式规范化为: {url}")
-            headers["x-goog-api-key"] = key
+        final_prompt = self._images_prompt(prompt, model, generation_params["resolution"])
+        url, headers, payload = self._build_transport_request(
+            interface_mode, mode, url, key, model, final_prompt, images, generation_params
+        )
 
-            parts = [{"text": final_prompt}]
-            for img in images:
-                mime = self.get_mime_type(img)
-                parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(img).decode()}})
-
-            payload = {
-                "contents": [{"parts": parts}],
-                "generationConfig": {
-                    "maxOutputTokens": 4096,
-                    "responseModalities": ["TEXT", "IMAGE"],
-                    "imageConfig": {
-                        "aspectRatio": generation_params["aspect_ratio"],
-                        "imageSize": generation_params["resolution"],
-                    },
-                },
-                "safetySettings": [{"category": c, "threshold": "BLOCK_NONE"} for c in
-                                   ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
-                                    "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT",
-                                    "HARM_CATEGORY_CIVIC_INTEGRITY"]] # 参考: 增加 CIVIC_INTEGRITY
-            }
-        else:
-            # OpenAI / Generic 构造：允许用户只填写 Base URL，自动补全 chat/completions
-            url = self._normalize_generic_chat_url(url)
-            headers["Authorization"] = f"Bearer {key}"
-            
-            content_list = [{"type": "text", "text": final_prompt}]
-            for img in images:
-                b64 = base64.b64encode(img).decode()
-                mime = self.get_mime_type(img)
-                content_list.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{mime};base64,{b64}"}
-                })
-            
-            msgs = [{"role": "user", "content": content_list}]
-            
-            use_stream = self.config.get("use_stream", False)
-            
-            # [性能优化] 显式设置 max_tokens
-            # 如果不设置，某些中转接口可能会等待或者分配过大的 Tokens 空间，增加延迟
-            # Some relay billing rules reference param("n").  Supplying the
-            # standard optional field avoids a nil arithmetic error while
-            # remaining valid for ordinary Chat Completions implementations.
-            pl = {
-                "model": model,
-                "messages": msgs,
-                "stream": use_stream,
-                "max_tokens": 4096,
-                "n": 1,
-            }
-            payload.update(pl)
-
-            # 针对 Gemini 系模型的 OpenAI 兼容层特殊处理
-            lower_model = model.lower()
-            if "gemini" in lower_model or "banana" in lower_model:
-                payload["modalities"] = ["image", "text"]
-
-                # 尝试强制注入 safetySettings (很多中转支持透传此参数)
-                # 这能有效防止 finish_reason: content_filter
-                payload["safetySettings"] = [{"category": c, "threshold": "BLOCK_NONE"} for c in
-                                             ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
-                                              "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT",
-                                              "HARM_CATEGORY_CIVIC_INTEGRITY"]]
-
-                # 兼容通过 OpenAI chat/completions 转发 Gemini 图片模型的中转站。
-                payload["image_config"] = {
-                    "aspect_ratio": generation_params["aspect_ratio"],
-                    "image_size": generation_params["resolution"],
-                }
-        
-        # 4. 发送请求
         try:
             timeout_val = self.config.get("timeout", 120)
             timeout = aiohttp.ClientTimeout(total=timeout_val)
-            
-            # 使用持久化 Session，避免重复的 TCP/SSL 握手开销
             session = await self._get_session()
-            
+
             candidate_urls = [url]
             if interface_mode == "custom_endpoint":
                 candidate_urls = [base.rstrip("/")]
             elif mode == "generic":
                 candidate_urls = self._build_candidate_generic_chat_urls(base)
-
             logger.info(f"Generic API 候选地址: {candidate_urls}")
 
             resp_text = ""
@@ -1715,40 +2001,13 @@ class ApiManager:
                         }
                         return bytes(resp_payload)
 
-                    # 如果返回 HTML，且后面还有候选地址，则继续尝试常见 API 前缀
                     if "<html" in resp_text.lower() and idx < len(candidate_urls) - 1:
                         logger.warning(f"Generic API 地址返回了 HTML 页面，尝试下一个候选地址: {candidate_urls[idx + 1]}")
                         continue
 
                     if resp.status != 200:
-                        try:
-                            err_json = json.loads(resp_text)
+                        return self._format_http_error_response(resp.status, resp_text, active_url, mode)
 
-                            # 兼容标准 OpenAI 错误结构: {"error": {...}}
-                            if "error" in err_json:
-                                err_msg = json.dumps(err_json["error"], ensure_ascii=False)
-
-                                return f"API Error {resp.status}: {err_msg} | URL: {active_url}"
-
-                            # 兼容顶层直接报错结构: {"message": "...", "type": "...", "code": "..."}
-                            if any(k in err_json for k in ["message", "type", "code", "param"]):
-                                err_msg = json.dumps(err_json, ensure_ascii=False)
-
-                                return f"API Error {resp.status}: {err_msg} | URL: {active_url}"
-                        except:
-                            pass
-
-                        if "<html" in resp_text.lower():
-                            if mode == "generic":
-                                return (
-                                    f"HTTP {resp.status}: 服务端返回了网页而非数据。当前尝试地址: {active_url}。\n"
-                                    f"请填写 API 基础地址，而不是网站首页。例如应填写接口所在前缀，如 https://域名/api 或 https://域名/openai。"
-                                )
-                            return f"HTTP {resp.status}: 服务端返回了网页而非数据，请检查URL配置。"
-
-                        return f"HTTP {resp.status}: {resp_text[:200]} | URL: {active_url}"
-
-                    # 命中成功候选地址，跳出循环
                     url = active_url
                     break
 
@@ -1758,230 +2017,28 @@ class ApiManager:
             try:
                 res_data = json.loads(resp_text)
             except json.JSONDecodeError:
-                # 兼容：处理被强制流式返回的情况 (SSE format)
-                heartbeat_tolerant = self.config.get("stream_heartbeat_tolerant", True) is not False
-                is_stream = resp_kind == "sse" or "data: " in resp_text
-                if heartbeat_tolerant and not is_stream:
-                    is_stream = looks_like_sse(resp_text)
-                if is_stream:
-                    full_content = ""
-                    tool_calls_buffer = {} # {index: "arguments"}
-
-                    if heartbeat_tolerant:
-                        # 归一化成标准 data 行，顺带跳过 event / id / 注释心跳，
-                        # 并把多行 data 拼成一条事件，下面的解析逻辑即可原样复用。
-                        lines = ["data: " + chunk for chunk in iter_sse_payloads(resp_text)]
-                    else:
-                        lines = resp_text.splitlines()
-                    valid_stream = False
-                    extracted_images = []
-                    extracted_data_arr = []
-                    extracted_urls = []
-
-                    for line in lines:
-                        line = line.strip()
-                        if line.startswith("data: ") and line != "data: [DONE]":
-                            try:
-                                chunk_str = line[6:]
-                                if not chunk_str:
-                                    continue
-                                chunk = json.loads(chunk_str)
-                                valid_stream = True
-                                if "choices" in chunk and chunk["choices"]:
-                                    delta = chunk["choices"][0].get("delta", {})
-
-                                    if "content" in delta and delta["content"]:
-                                        full_content += delta["content"]
-
-                                    if "tool_calls" in delta and delta["tool_calls"]:
-                                        for tc in delta["tool_calls"]:
-                                            idx = tc.get("index", 0)
-                                            if idx not in tool_calls_buffer:
-                                                tool_calls_buffer[idx] = ""
-                                            if "function" in tc and "arguments" in tc["function"]:
-                                                tool_calls_buffer[idx] += tc["function"]["arguments"]
-
-                                    if "images" in delta and isinstance(delta["images"], list):
-                                        extracted_images.extend(delta["images"])
-                                    if "data" in delta and isinstance(delta["data"], list):
-                                        extracted_data_arr.extend(delta["data"])
-                                    if "image_url" in delta:
-                                        image_url = delta["image_url"]
-                                        if isinstance(image_url, str):
-                                            extracted_urls.append(image_url)
-                                        elif isinstance(image_url, dict) and image_url.get("url"):
-                                            extracted_urls.append(image_url["url"])
-                                    if "url" in delta and isinstance(delta["url"], str):
-                                        extracted_urls.append(delta["url"])
-
-                                if "images" in chunk and isinstance(chunk["images"], list):
-                                    extracted_images.extend(chunk["images"])
-                                if "data" in chunk and isinstance(chunk["data"], list):
-                                    extracted_data_arr.extend(chunk["data"])
-                                if "image_url" in chunk:
-                                    image_url = chunk["image_url"]
-                                    if isinstance(image_url, str):
-                                        extracted_urls.append(image_url)
-                                    elif isinstance(image_url, dict) and image_url.get("url"):
-                                        extracted_urls.append(image_url["url"])
-                                if "url" in chunk and isinstance(chunk["url"], str):
-                                    extracted_urls.append(chunk["url"])
-                            except:
-                                pass
-
-                    if valid_stream:
-                        msg_obj = {"content": full_content, "role": "assistant"}
-
-                        if tool_calls_buffer:
-                            msg_obj["tool_calls"] = []
-                            for idx in sorted(tool_calls_buffer.keys()):
-                                msg_obj["tool_calls"].append({
-                                    "function": {"arguments": tool_calls_buffer[idx]}
-                                })
-
-                        if extracted_images:
-                            msg_obj["images"] = extracted_images
-                        if extracted_urls:
-                            msg_obj["images"] = msg_obj.get("images", [])
-                            msg_obj["images"].extend(extracted_urls)
-
-                        res_data = {"choices": [{"message": msg_obj, "finish_reason": "stop"}]}
-                        if extracted_data_arr:
-                            res_data["data"] = extracted_data_arr
-
-                        if not full_content and not tool_calls_buffer and not extracted_images and not extracted_data_arr and not extracted_urls:
-                            for line in lines:
-                                if '"error"' in line:
-                                    try:
-                                        chunk = json.loads(line.replace("data: ", "").strip())
-                                        if "error" in chunk:
-                                            return json.dumps(chunk["error"], ensure_ascii=False)
-                                    except:
-                                        pass
-                    else:
-                        rescued = extract_mixed_image_payload(resp_text)
-                        if rescued is None:
-                            return f"数据解析失败: 看起来是流式数据但无法解析. 内容: {resp_text[:100]}..."
-                        logger.warning("流式数据无法解析，但从文本中挽救到图片负载")
-                        res_data = rescued
-                elif resp_kind == "mixed" and isinstance(resp_payload, dict):
-                    logger.warning("响应为文本夹图形态，已按混合负载解析")
-                    res_data = resp_payload
-                else:
-                    b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', resp_text)
-                    if b64_match:
-                        logger.warning("在非JSON/非标准流解析失败分支中找到了base64，已挽救")
-                        img_url = b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
-                        if img_url.startswith("data:"):
-                            return base64.b64decode(img_url.split(",")[-1])
-
-                    pure_b64_match = re.search(r'"([A-Za-z0-9+/]{1000,}={0,2})"', resp_text)
-                    if pure_b64_match:
-                        logger.warning("在非JSON/非标准流解析失败分支中找到了纯base64，已挽救")
-                        img_url = self._base64_image_uri(pure_b64_match.group(1))
-                        return base64.b64decode(img_url.split(",")[-1])
-
-                    return f"数据解析失败: 返回内容不是 JSON. 内容: {resp_text[:100]}... | URL: {active_url}"
+                parsed_fallback = self._parse_non_json_response(resp_text, resp_payload, resp_kind, active_url)
+                if isinstance(parsed_fallback, (bytes, str)):
+                    return parsed_fallback
+                res_data = parsed_fallback
 
             if "error" in res_data:
                 return json.dumps(res_data["error"], ensure_ascii=False)
 
-            img_url = self.extract_image_url(res_data)
-
-            # 终极 fallback，检查是否是那种直接放在外层的 tool_calls / images 遗漏
+            img_url = self.extract_image_url(res_data) or self._rescue_image_url_from_raw(res_data, resp_text)
             if not img_url:
-                raw_str = str(res_data)
-                b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', raw_str)
-                if b64_match:
-                    logger.warning("在报错分支的终极fallback中找到了base64，已挽救")
-                    img_url = b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
+                return self._diagnose_missing_image_response(res_data, resp_text, model)
 
-            if not img_url:
-                raw_str = str(res_data)
-                pure_b64_match = re.search(r'"([A-Za-z0-9+/]{1000,}={0,2})"', raw_str)
-                if pure_b64_match:
-                    logger.warning("在报错分支的终极fallback中找到了纯base64，已挽救")
-                    img_url = self._base64_image_uri(pure_b64_match.group(1))
-
-            if not img_url:
-                raw_resp_b64_match = re.search(r'(data:image\/[\w\-\+\.]+(?:;base64)?,[\w\-\+\/=\s]{100,})', resp_text)
-                if raw_resp_b64_match:
-                    logger.warning("在原始流响应中找到了base64，已挽救")
-                    img_url = raw_resp_b64_match.group(1).replace("\\n", "").replace("\\r", "").replace(" ", "").replace("\\", "")
-
-            if not img_url:
-                raw_resp_url_match = re.search(r'(https?://[^\s<>")\]]+)', resp_text)
-                if raw_resp_url_match:
-                    logger.warning("在原始流响应中找到了图片URL，已挽救")
-                    img_url = raw_resp_url_match.group(1).rstrip(")>,'\".")
-
-            if not img_url:
-                # Gemini 特殊错误诊断 (原生 API)
-                if "candidates" in res_data and res_data["candidates"]:
-                    cand = res_data["candidates"][0]
-                    finish_reason = cand.get("finishReason", "UNKNOWN")
-
-                    if finish_reason not in ["STOP", "MAX_TOKENS"]:
-                        return f"生成被终止，原因: {finish_reason} (通常是安全过滤导致)"
-
-                    content_obj = cand.get("content") or {}
-                    parts = content_obj.get("parts")
-                    if not parts:
-                        cand_str = json.dumps(cand, ensure_ascii=False)
-                        logger.warning(f"Gemini API returned empty parts: {cand_str}")
-                        return f"模型响应为空 (finishReason={finish_reason})。请确认使用的模型 ({model}) 是否支持生图，或者 Prompt 是否触发了隐性过滤。\nRaw: {cand_str[:100]}..."
-                    else:
-                        texts = [p.get("text", "") for p in parts if "text" in p]
-                        if texts:
-                            text_msg = "\n".join(texts).strip()
-                            if text_msg:
-                                return text_msg
-
-                # OpenAI 格式错误诊断 (兼容 API)
-                if "choices" in res_data and isinstance(res_data["choices"], list) and len(res_data["choices"]) > 0:
-                    choice = res_data["choices"][0]
-                    finish_reason = choice.get("finish_reason", "UNKNOWN")
-                    msg = choice.get("message", {})
-                    content = msg.get("content")
-                    has_tools = "tool_calls" in msg and bool(msg["tool_calls"])
-
-                    if content is None and not has_tools:
-                        refusal = msg.get("refusal")
-                        if refusal:
-                            return f"生成请求被拒绝: {refusal}"
-
-                        choice_str = json.dumps(choice, ensure_ascii=False)
-                        logger.warning(f"OpenAI API content is None: {choice_str}")
-                        return f"API 返回内容为空。finish_reason: {finish_reason}。\nDEBUG: {choice_str[:200]}..."
-
-                    if isinstance(content, str) and not content.strip() and not has_tools:
-                        if finish_reason == "content_filter":
-                            return "❌ 生成被拦截: 触发了安全过滤 (content_filter)。建议修改 Prompt 或重试。"
-
-                        if "data:image/" in resp_text or '"images"' in resp_text or '"image_url"' in resp_text or '"url"' in resp_text:
-                            logger.warning("检测到空文本响应，但原始响应中仍包含疑似图片字段，已跳过空字符串误报")
-                        else:
-                            return f"API 返回内容为空字符串。finish_reason: {finish_reason}。"
-
-                    if isinstance(content, str) and content.strip():
-                        return content.strip()
-
-                    if has_tools:
-                        return "API返回了工具调用但无法解析出图片。请重试或检查接口。"
-
-                return f"API请求成功但未找到图片数据。Raw: {str(res_data)[:300]}..."
-
-            # 如果是 Base64 直接返回 Bytes
             if img_url.startswith("data:"):
+                upstream_duration = asyncio.get_running_loop().time() - call_start
                 self._last_metrics = {
-                    "upstream_duration": asyncio.get_running_loop().time() - call_start,
+                    "upstream_duration": upstream_duration,
                     "download_duration": 0.0,
-                    "total_duration": asyncio.get_running_loop().time() - call_start,
+                    "total_duration": upstream_duration,
                     "download_route": "inline-base64",
                 }
                 return base64.b64decode(img_url.split(",")[-1])
 
-            # 如果是 URL，需要再次下载（增加重试与容错，避免外链偶发失败）
             upstream_duration = asyncio.get_running_loop().time() - call_start
             result = await self._download_result_image(img_url, proxy, base)
             total_duration = asyncio.get_running_loop().time() - call_start
@@ -1997,14 +2054,10 @@ class ApiManager:
             logger.error(f"API Call Timeout after {timeout_val}s")
             self._last_metrics["total_duration"] = asyncio.get_running_loop().time() - call_start
             return f"请求超时 ({timeout_val}s)，请稍后再试或检查网络。"
-            
+
         except Exception as e:
             import traceback
             logger.error(f"API Call Error: {traceback.format_exc()}")
             self._last_metrics["total_duration"] = asyncio.get_running_loop().time() - call_start
-            
-            err_msg = str(e)
-            if not err_msg:
-                err_msg = type(e).__name__
-            
+            err_msg = str(e) or type(e).__name__
             return f"系统错误: {err_msg}"
